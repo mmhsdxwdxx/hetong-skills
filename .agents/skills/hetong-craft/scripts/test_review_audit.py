@@ -317,6 +317,47 @@ class ReviewAuditTests(unittest.TestCase):
         self.assertFalse(result['review_privacy']['new_content_blocked'])
         self.assertEqual(result['review_privacy']['findings'][0]['scope'], 'unknown')
 
+    def test_external_checks_historical_replies_and_deleted_content(self):
+        body = '<w:p>' + span(run('付款。')) + rev('参见内部底稿。', kind='del') + '</w:p>'
+        reply = ('<w:comment w:id="9"><w:tbl><w:tr><w:tc><w:p>' + run('Ｒ－')
+                 + run('０１２｜尚待确认。') + '</w:p></w:tc></w:tr></w:tbl></w:comment>')
+        source = self.package('source', body, comment() + reply)
+        final = self.package('final', body, comment() + reply)
+        before = final.read_bytes()
+        self.assertFalse(audit(final, source)['errors'])
+        result = audit(final, source, external=True)
+        self.assertTrue(result['errors'])
+        self.assertEqual(result['summary']['comments'], 2)
+        self.assertEqual(result['summary']['new_comments'], 0)
+        self.assertEqual({(i['kind'], i['id'], i['scope']) for i in result['review_privacy']['findings']},
+                         {('comment', '9', 'historical'), ('del', '2', 'historical')})
+        self.assertEqual(final.read_bytes(), before)
+
+    def test_external_does_not_miss_link_behind_safe_display_text(self):
+        body = '<w:p>' + span(run('付款。')) + '</w:p>'
+        text = ('<w:comment w:id="1"><w:p><w:hyperlink xmlns:r="urn:rel" r:id="link1">'
+                + run('请核对付款条件。') + '</w:hyperlink></w:p></w:comment>')
+        final = self.package('link', body, text)
+        result = audit(final, external=True)
+        self.assertTrue(result['errors'])
+        self.assertEqual(result['review_privacy']['findings'][0]['scope'], 'unknown')
+
+    def test_ambiguous_duplicate_comment_parts_never_pass(self):
+        final = self.package('ambiguous', '<w:p/>', comment())
+        with ZipFile(final, 'a') as z, self.assertWarns(UserWarning):
+            z.writestr('word/comments.xml', f'<w:comments xmlns:w="{W}"/>')
+        with self.assertRaisesRegex(ValueError, 'ZIP 中存在重名部件'):
+            audit(final, external=True)
+
+    def test_external_rejects_unreadable_registered_comment_part(self):
+        final = self.package('missing', '<w:p/>', comment(), extras={'word/comments.xml':'<other/>'})
+        self.assertTrue(audit(final, external=True)['errors'])
+
+    def test_external_accepts_contract_references_and_equipment_models(self):
+        body = '<w:p>' + span(run('产品。')) + '</w:p>'
+        final = self.package('safe', body, comment(text='请按本合同第九条核对A100与B300配置。'))
+        self.assertFalse(audit(final, external=True)['errors'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -32,6 +32,7 @@ jobs:
           python scripts/test_build_workbuddy.py
           python scripts/test_install.py
           if [ "${{ matrix.python-version }}" = "3.12" ]; then
+            python .agents/skills/hetong-craft/scripts/test_task_files.py
             python .agents/skills/hetong-word/scripts/test_init.py
           fi
 
@@ -47,6 +48,7 @@ jobs:
         run: |
           python .agents/skills/hetong-fast-xqy-v1/scripts/test_build_report.py
           python .agents/skills/hetong-fast-xqy-v1/scripts/test_build_bundle.py
+          python .agents/skills/hetong-word/scripts/test_audit_template.py
           python .agents/skills/hetong-word/scripts/test_brief_report.py
 
   windows:
@@ -118,9 +120,9 @@ jobs:
       - name: Install official LibreOffice MSI with checksum verification
         shell: pwsh
         run: |
-          # URL and hash from microsoft/winget-pkgs 26.8.2.2 manifest.
+          # Official archive, pinned to the microsoft/winget-pkgs 26.8.2.2 checksum.
           $msi = Join-Path $env:RUNNER_TEMP 'LibreOffice.msi'
-          Invoke-WebRequest 'https://download.documentfoundation.org/libreoffice/stable/26.8.2/win/x86_64/LibreOffice_26.8.2_Win_x86-64.msi' -OutFile $msi
+          Invoke-WebRequest 'https://downloadarchive.documentfoundation.org/libreoffice/old/26.8.2.2/win/x86_64/LibreOffice_26.8.2.2_Win_x86-64.msi' -OutFile $msi
           if ((Get-FileHash $msi -Algorithm SHA256).Hash -ne 'FF4B911403B67EE9E6249F820F9782C44BB32C94FDAA45B0DA53A8E419E5307A') {
             throw 'LibreOffice installer checksum mismatch'
           }

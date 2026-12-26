@@ -1,4 +1,4 @@
-"""Find obvious private-document referrals in newly authored Word review text.
+"""Find obvious private-document referrals in Word review text.
 
 This deliberately reports categories, not the matched sensitive text. It is a
 guard for obvious disclosures, not a replacement for semantic review.
@@ -18,10 +18,12 @@ RULES = (
         r'(?:详见|参见|参阅|另见|查阅)[《“\"]|'
         r'(?:see|referto|accordingto)(?:the)?[^。；;!?！？]{0,60}(?:report|reviewmemo|reviewnotes|anotherfile)')),
     ('internal_index', re.compile(
-        r'(?:详见|参见|查看|依据|根据|对应|按|见)[《“\"]?(?:r|q|c)-\d{2,}(?!\d)')),
+        r'(?<![a-z0-9])(?:(?:r|q|c|rl|wr|tv)[-‐‑‒–—−_]?\d{2,}|'
+        r'(?:m|a|b)[-‐‑‒–—−_]?(?:0[1-9]|1\d|2[0-5]))(?![a-z0-9])|'
+        r'(?:问题|风险|意见|决策|批注|底稿|核验)(?:编号|索引|id|映射)[:#]?[a-z-]*\d+')),
     ('document_filename', re.compile(r'\.(?:docx?|pdf|xlsx?|pptx?|md|html?)(?:$|[^a-z0-9])')),
     ('private_path_or_link', re.compile(
-        r'(?:file://|sandbox:|codex://|project-file:|library-file:|/users/|/home/|'
+        r'(?:https?://|file://|sandbox:|codex://|project-file:|library-file:|/users/|/home/|'
         r'[a-z]:[\\/]|~/|\\\\[a-z0-9]|docs\.google\.com/|notion\.(?:so|site)/|sharepoint\.com/)')),
 )
 
@@ -29,11 +31,12 @@ RULES = (
 def privacy_findings(text):
     """Return rule codes; normalize fullwidth/spacing without altering input."""
     normalized = unicodedata.normalize('NFKC', text).casefold()
-    normalized = re.sub(r'[\s\u200b-\u200d\ufeff]+', '', normalized)
-    return [code for code, pattern in RULES if pattern.search(normalized)]
+    visible = re.sub(r'[\u200b-\u200d\ufeff]+', '', normalized)
+    compact = re.sub(r'\s+', '', visible)
+    return [code for code, pattern in RULES if pattern.search(visible) or pattern.search(compact)]
 
 
 def require_review_privacy(text, label='新增审阅文字'):
     codes = privacy_findings(text)
     if codes:
-        raise ValueError(f'{label}违反Word审阅隐私铁律：不得转介另一份文件或写入内部文件名、路径、链接或内部文件索引（稳定问题编号除外）；请就地写清意见（{", ".join(codes)}）')
+        raise ValueError(f'{label}违反Word审阅隐私铁律，请删除文件指向、链接或内部编号并就地写清意见（{", ".join(codes)}）')

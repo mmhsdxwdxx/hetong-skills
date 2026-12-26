@@ -11,7 +11,7 @@ import re
 import shutil
 import sys
 import tempfile
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 import xml.etree.ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
@@ -27,8 +27,8 @@ def module(name, path):
 
 report = module('xqy_linked_report', HERE / 'build_report.py')
 engine = module('xqy_comment_engine', HERE.parents[1] / 'hetong-word/scripts/hetong_redline.py')
+review_audit = module('xqy_review_audit', HERE.parents[1] / 'hetong-word/scripts/audit_docx_review.py')
 NS = {'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
-
 
 def sha(blob):
     return hashlib.sha256(blob).hexdigest()
@@ -58,17 +58,50 @@ def resolve_source(source_json, data):
     return path
 
 
-def comment_text(issue, numbered=True):
+def comment_text(issue):
     kind = report.ISSUE_TYPES[issue['type']]
     if issue['type'] == 'attention':
         kind += '（正文保留）'
     summary = issue['comment_summary'].rstrip('。；')
-    text = (f"{issue['id']}｜" if numbered else "") + f"{kind}：{summary}。"
+    text = f"{kind}：{summary}。"
     try:
         engine.require_review_privacy(text, '新增Word批注')
     except ValueError as exc:
         raise report.ReportError(str(exc)) from None
     return text
+
+
+def audit_external(final, before, author):
+    try:
+        result = review_audit.audit(final, before, author=author, external=True)
+    except (OSError, ValueError, ET.ParseError, KeyError, BadZipFile) as exc:
+        raise report.ReportError(f'外发审计无法完成，历史审阅内容未被修改：{exc}') from None
+    if result['errors']:
+        detail = '；'.join(result['errors'][:5])
+        raise report.ReportError(f'外发审计失败，成品不能直接外发，未删除或改写异常历史：{detail}')
+    return result
+
+
+def audit_report(path):
+    result = audit_external(path, None, None)
+    if result['comments'] or result['revisions']:
+        raise report.ReportError('新生成的详细报告存在意外的批注或修订')
+    return result['summary']
+
+
+def extracted_new_comment_mappings(audit_result, mappings, data):
+    """Reconcile actual comment bodies with the internal issue and anchor list."""
+    new_comments = [c for c in audit_result['comments'] if c['new']]
+    if len(new_comments) != len(mappings):
+        raise report.ReportError('成品新增批注数与内部映射不符')
+    issues = {issue['id']: issue for issue in data['issues']}
+    result = []
+    for mapping, comment in zip(mappings, new_comments):
+        expected = '\n'.join(comment_text(issues[code]) for code in mapping['issue_ids'])
+        if comment['text'].replace('\r\n', '\n') != expected:
+            raise report.ReportError(f"成品批注 {comment['id']} 与对应事项的外发文字不一致")
+        result.append({**mapping, 'word_comment_id': comment['id']})
+    return result
 
 
 def comment_plan(ctx, data):
@@ -99,6 +132,7 @@ def comment_plan(ctx, data):
     for para_id, group in grouped.items():
         ids = list(group['issues'])
         old = group['para'].text[group['start']:group['end']]
+        # R号仅留在内部映射；批注稿中的理由/意见必须可独立理解且可外发。
         text = '\n'.join(comment_text(i) for i in group['issues'].values())
         edit = {'id': '+'.join(ids) + '@' + para_id, 'para': para_id, 'old': old}
         if group['replacements']:
@@ -176,7 +210,7 @@ def build(source_json, out_dir, dry_run=False):
             'report': rname, 'comments': cname, 'issue_ids': [i['id'] for i in data['issues']],
             'comment_count': len(mappings), 'source_sha256': ctx.sha256,
             'body_changes': sum(op['kind'] == 'replace' for op in plan['ops']) if plan else 0,
-            'comment_format': 'numbered-v2', 'visual_verified': False}
+            'comment_format': 'external-v3', 'visual_verified': False}
     if dry_run:
         return info
     report_blob = report.word(data)
@@ -186,26 +220,32 @@ def build(source_json, out_dir, dry_run=False):
         checked = engine.verify_core(ctx.pkg, engine.package_from_bytes(comments_blob, cname), plan)
         if not checked['ok'] or (not info['body_changes'] and stats['new_revision_ids']):
             raise report.ReportError('修订批注稿验证失败或出现未授权正文修订，未发布')
-        for mapping, cid in zip(mappings, stats['new_comment_ids']):
-            mapping['word_comment_id'] = cid
     else:
         comments_blob = source.read_bytes()
         checked = {'ok': True, 'notes': ['无新增事项，批注副本与基线字节一致']}
     if sha(source.read_bytes()) != ctx.sha256:
         raise report.ReportError('生成过程中源文件变化，未发布')
-    manifest = {**info, 'source': str(source), 'author': author,
-                'input_sha256': sha(source_json.read_bytes()), 'mappings': mappings,
-                'files': {rname: sha(report_blob), cname: sha(comments_blob)},
-                'structural_verified': True, 'engine_verification': checked}
     out_dir.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix='.xqy-pair-', dir=out_dir.parent))
     try:
         (staging / rname).write_bytes(report_blob)
         (staging / cname).write_bytes(comments_blob)
+        # 只信任已写出的最终DOCX：重新提取全部批注/修订并启用外发模式。
+        info['report_review'] = audit_report(staging / rname)
+        audited = audit_external(staging / cname, source, author)
+        mappings = extracted_new_comment_mappings(audited, mappings, data)
+        info['comment_count'] = audited['summary']['new_comments']
+        audited['file'] = str((out_dir / cname).resolve())
+        manifest = {**info, 'source': str(source), 'author': author,
+                    'input_sha256': sha(source_json.read_bytes()), 'mappings': mappings,
+                    'files': {rname: sha(report_blob), cname: sha(comments_blob)},
+                    'structural_verified': True, 'engine_verification': checked,
+                    'external_audit': {'summary': audited['summary'], 'warnings': audited['warnings']}}
         audit = staging / '核验'; audit.mkdir()
         (audit / 'report.md').write_text(report.markdown(data), encoding='utf-8')
         (audit / 'review-data.json').write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
         (audit / 'comment-plan.json').write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding='utf-8')
+        (audit / 'external-audit.json').write_text(json.dumps(audited, ensure_ascii=False, indent=2), encoding='utf-8')
         (audit / 'pair-manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
         # Only the complete verified directory is exposed as a deliverable.
         if out_dir.exists():
@@ -227,24 +267,21 @@ def verify_bundle(directory):
             raise report.ReportError(f'成对交付文件已变化：{name}')
     data = json.loads((audit / 'review-data.json').read_text())
     check_report_issues((directory / manifest['report']).read_bytes(), data)
+    audit_report(directory / manifest['report'])
+    audited = audit_external(directory / manifest['comments'], source, manifest.get('author', '合同审阅'))
     plan = json.loads((audit / 'comment-plan.json').read_text())
+    original = engine.load_context(str(source), for_write=True)
+    expected_plan, expected_mappings = comment_plan(original, data)
+    actual = extracted_new_comment_mappings(audited, expected_mappings, data)
+    if (actual != manifest['mappings'] or len(actual) != manifest['comment_count']
+            or [i['id'] for i in data['issues']] != manifest['issue_ids']):
+        raise report.ReportError('成品批注、内部映射或报告事项不一致')
+    if bool(plan) != bool(expected_plan) or (plan and plan['edits'] != expected_plan['edits']):
+        raise report.ReportError('审阅计划与冻结的审阅数据不一致')
     if plan:
-        checked = engine.verify_core(engine.load_package(str(source)), engine.load_package(str(directory / manifest['comments'])), plan)
+        checked = engine.verify_core(original.pkg, engine.load_package(str(directory / manifest['comments'])), plan)
         if not checked['ok']:
             raise report.ReportError('原生批注或正文保持检查失败')
-        with ZipFile(directory / manifest['comments']) as z:
-            root = ET.fromstring(z.read('word/comments.xml'))
-        comments = {c.get('{' + NS['w'] + '}id'): ''.join(c.itertext()).replace('\n', '') for c in root}
-        issues = {issue['id']: issue for issue in data['issues']}
-        linked = set()
-        for mapping in manifest['mappings']:
-            body = comments.get(str(mapping['word_comment_id']), '')
-            for code in mapping['issue_ids']:
-                if code not in issues or comment_text(issues[code], numbered=manifest.get('comment_format') == 'numbered-v2').replace('\n', '') not in body:
-                    raise report.ReportError('内部事项映射与原生批注说明未对应')
-                linked.add(code)
-        if linked != set(issues):
-            raise report.ReportError('存在未对应批注的报告事项')
     elif (directory / manifest['comments']).read_bytes() != source.read_bytes():
         raise report.ReportError('空事项批注副本与源文件不一致')
     return {'ok': True, 'issue_ids': manifest['issue_ids'], 'comment_count': manifest['comment_count'], 'body_changes': manifest.get('body_changes', 0)}

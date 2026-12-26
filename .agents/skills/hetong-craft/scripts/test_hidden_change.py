@@ -109,6 +109,10 @@ def run_cli(*args: str, expect: int = 0) -> dict:
 
 
 class HiddenChangeTests(unittest.TestCase):
+    old_markup = ('<w:p><w:r><w:t>付款期限为</w:t></w:r>'
+                  '<w:del w:id="1" w:author="甲"><w:r><w:delText>两天</w:delText></w:r></w:del>'
+                  '<w:ins w:id="2" w:author="甲"><w:r><w:t>三天</w:t></w:r></w:ins></w:p>')
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.temporary = tempfile.TemporaryDirectory(prefix="hidden-change-test-")
@@ -143,6 +147,41 @@ class HiddenChangeTests(unittest.TestCase):
         self.assertEqual(before_hash, sha(before))
         self.assertEqual(after_hash, sha(after))
         self.assertTrue((output / "hidden-change-report.md").is_file())
+
+    def test_shared_history_does_not_create_a_change(self):
+        before, after = self.pair("same", self.old_markup, self.old_markup)
+        output = self.root / "same-out"
+        result = run_cli("compare", "--before", str(before), "--after", str(after), "--out", str(output))
+        for count in ("untracked_text_changes", "tracked_text_changes", "total_text_changes"):
+            self.assertEqual(result["counts"][count], 0)
+        data = json.loads((output / "hidden-change.json").read_text())
+        self.assertEqual(len(data["retained_history_paragraphs"]), 1)
+        explicit = run_cli("compare", "--before", str(before), "--after", str(after),
+                           "--baseline-view", "original", "--out", str(self.root / "original-out"))
+        self.assertEqual(explicit["counts"]["tracked_text_changes"], 1)
+
+    def test_shared_history_does_not_hide_other_changes(self):
+        new = ('<w:p><w:r><w:t>请</w:t></w:r>'
+               '<w:ins w:id="9" w:author="甲"><w:r><w:t>及时</w:t></w:r></w:ins>'
+               '<w:r><w:t>通知。</w:t></w:r></w:p>')
+        before, after = self.pair("shared", self.old_markup + paragraph("甲方付款。") + paragraph("请通知。"),
+                                 self.old_markup + paragraph("乙方付款。") + new)
+        output = self.root / "shared-out"
+        result = run_cli("compare", "--before", str(before), "--after", str(after),
+                         "--out", str(output), expect=1)
+        self.assertEqual(result["counts"]["tracked_text_changes"], 1)
+        self.assertEqual(result["counts"]["untracked_text_changes"], 1)
+        data = json.loads((output / "hidden-change.json").read_text())
+        self.assertEqual(data["untracked_changes"][0]["after"], "乙方付款。")
+        self.assertEqual(data["tracked_changes"][0]["after"], "请及时通知。")
+
+    def test_same_revision_ids_in_a_changed_paragraph_are_not_suppressed(self):
+        before, after = self.pair("reuse", self.old_markup, self.old_markup.replace("付款", "退款"))
+        out = self.root / "reuse-out"
+        run_cli("compare", "--before", str(before), "--after", str(after), "--out", str(out), expect=1)
+        data = json.loads((out / "hidden-change.json").read_text())
+        self.assertEqual(data["retained_history_paragraphs"], [])
+        self.assertIn("退款", data["untracked_changes"][0]["after"])
 
     def test_direct_text_change_is_untracked(self) -> None:
         before, after = self.pair("direct", paragraph("付款比例为30%。"), paragraph("付款比例为40%。"))

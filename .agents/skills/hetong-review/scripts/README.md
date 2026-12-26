@@ -45,6 +45,45 @@ python3 "$KIT" sum --values 113000 10600 --compare 123000
 
 复算结果可用 `-o calculation.json` 留存，再把公式、输入、结果和差异写入报告数字底稿。
 
+### 分批预付款与保函余额
+
+`prepayment-guarantee-check` 只处理明确输入的事件台账，不读取或修改合同，也不推断验收、抵扣、银行减额或跨函关系。输入必须显式给出计算范围；每个预付款批次的 `principal` 是本批已付款本金，`payment` 事件合计必须等于它。只有 `offset`、`refund`、`compensation` 扣减预付款未冲本金，三者均不能超过当前余额。
+
+每批按凭证顺序输入，未付款不得提前冲抵。每份保函首笔必须为唯一的 `issued` 事件，状态 `issued` 仅说明已开立，不代表已生效或必能索赔；`actual_reduction`、`claim_payout` 按各自明确的金额扣减保函余额。`expired` 必须是最后一个事件，并一次性明确核销当时全部剩余余额；部分减额应使用 `actual_reduction`，到期后不能继续产生事件或覆盖。`claim_payout` 不自动生成预付款的 `compensation`，避免重复扣减；两者需分别记录。
+
+`coverage` 是必须显式提供的覆盖映射；工具不会把某份保函余额自动分配给任何预付款。缺口按“该批未冲本金－显式覆盖额”计算，且显式覆盖额不得超过对应预付款未冲本金或对应保函余额。只有已查明确无覆盖，或计算明确标注的零覆盖假设时才传 `"coverage": []`。覆盖关系不明时只列两边实账及待核项，不能把未知填为零来报告确定缺口。每个时点分别取截至当时的事件和当时的分配，分币种、分单位复算。
+
+示例（金额均为虚构）：
+
+```json
+{
+  "scope": {"prepayment_ids": ["PP-01"], "guarantee_ids": ["BG-01"], "currency": "CNY", "unit": "元"},
+  "prepayments": [{
+    "id": "PP-01", "principal": "1000",
+    "events": [
+      {"id": "PP-01-P", "type": "payment", "amount": "1000"},
+      {"id": "PP-01-O", "type": "offset", "amount": "300"},
+      {"id": "PP-01-R", "type": "refund", "amount": "100"},
+      {"id": "PP-01-C", "type": "compensation", "amount": "50"}
+    ]
+  }],
+  "guarantees": [{
+    "id": "BG-01", "events": [
+      {"id": "BG-01-I", "type": "issued", "amount": "800"},
+      {"id": "BG-01-R", "type": "actual_reduction", "amount": "100"},
+      {"id": "BG-01-P", "type": "claim_payout", "amount": "50"}
+    ]
+  }],
+  "coverage": [{"id": "CV-01", "prepayment_id": "PP-01", "guarantee_id": "BG-01", "amount": "500"}]
+}
+```
+
+```bash
+python3 "$KIT" prepayment-guarantee-check prepayment-guarantee.json -o prepayment-guarantee-check.json
+```
+
+输出含每批 `unoffset_principal`、`coverage`、`gap`，每函 `balance`、`allocated_coverage`、`unallocated_balance`，以及总计。`scope.currency` 与 `scope.unit` 必填，行级同名字段若存在必须一致，避免混币或混单位汇总。金额使用标准库 `Decimal` 和 `ROUND_HALF_UP`；逗号仅接受规范千分位（`1,234.56`），`1,5` 会失败。负数、非有限数、缺字段、重复 ID、重复映射、事件超额及覆盖超额均失败；按显示位数本会舍入为零的非零金额会保留非零文本，避免掩盖小额缺口。该工具只作算术复算，不认定责任、承诺银行义务或替代法律/事实核验。
+
 多分项或多税率合同另建 `ledger.json`：
 
 ```json
@@ -108,4 +147,4 @@ python3 "$KIT" verify-quotes 审核报告.md 冻结全文.txt 附件全文.txt -
 python3 <技能目录>/scripts/test_review_kit.py -v
 ```
 
-测试覆盖价税正反算、多分项三项合计与报告门禁、分项差异、非有限数拒绝、docx 修订/页眉/脚注/隐藏文字/文本框/嵌套表格/图片检测、只读验证及默认清单原件防覆盖、数字召回、引文逐字核验、分级统计一致性、确认方案表、逐句反查、确认锚点、禁止覆盖输入和两类模板结构门禁。
+测试覆盖价税正反算、多分项三项合计与报告门禁、分项差异、非有限数拒绝、分批预付款/保函事件复算、到期核销、币种/单位、逗号格式、舍入保护及异常拒绝、docx 修订/页眉/脚注/隐藏文字/文本框/嵌套表格/图片检测、只读验证及默认清单原件防覆盖、数字召回、引文逐字核验、分级统计一致性、确认方案表、逐句反查、确认锚点、禁止覆盖输入和两类模板结构门禁。

@@ -2,6 +2,23 @@
 
 `hetong-craft`是统一入口和甲乙方条款的唯一内容真源；`hetong-review`承接深度审核；`hetong-fast-xqy-v1`是按XQY八项框架及甲乙方立场交付宋体Word报告的快审子技能。Word文件操作统一调用`hetong-word`子技能。四者共同位于`.agents/skills/`。独立`hetong-server`已撤并，不再维护或加载其副本。
 
+## 本地开发版 2.1.0-dev.6
+
+- [以本任务用户指令为准](hetong-craft/references/user-instructions.md)。按用户亲自提出的纠正、保留和例外反查成品。区分续改、合并为一轮及按人处理批注。主合同、补充协议和银行样函分别落实各自承担的事项。
+- [每版建新目录，按明确指令收尾](hetong-craft/references/task-files.md)。每版独立存放在 `产出/vN版本/`。说“对本任务进行收尾”就清掉本任务全部过程文件，保留原始输入和所有版本成品。普通交付不会触发删除。工具只处理经核实的逐文件清单，先预演再执行。
+
+## 上一版 2.1.0-dev.5
+
+沿用四个入口，按任务调用。
+
+| 要做的事 | 入口与验收 |
+|---|---|
+| 从原件重做、延续修订、合并意见、审补充协议 | [多轮交接](hetong-craft/references/version-handoff.md)区分留痕底稿和上轮效果，复核原有保护范围和本轮最小增量 |
+| 对比内部、实发与回传版本 | [分段对比](hetong-review/references/version-diff.md)分清发出前变化和本轮反馈。[未留痕检查](hetong-word/references/hidden-change-review.md)排除可对齐的相同历史段落，保留人工核对线索 |
+| 只留修订、保留老批注，或快审双交付 | [留痕计划](hetong-word/references/docx-redline.md)逐项支持 `add_comment: false`。[外发复核](hetong-word/references/review-privacy.md)回读全部批注、回复和修订，编号映射只留内部 |
+| 分批结算和减函 | [余额复算](hetong-review/scripts/README.md#分批预付款与保函余额)分开核对实际抵扣、函面余额及有依据的覆盖分配 |
+| 挑选样本、制作脱敏副本或复用历史模板 | [选样与复用](hetong-craft/references/template-reuse.md)按实际交易机制归类。[模板核验](hetong-word/references/template-audit.md)检查 DOCX 和 ZIP，图片、业务语义和实际客户端仍须另核 |
+
 ## 采购保函模式罚则（2.1.0-dev.4）
 
 craft、review和XQY共用[买方罚则规则](hetong-craft/references/buyer-penalty-policy.md)：默认罚则金额为保函额度减预付款；原合同对同一违约事项已有明显更高且有利的标准时保留。按实际基数、计日和上限比较，分别核对罚则、退款与银行承保；不以模板或保函覆盖压低原有保护，不套用于下游我方供货。Word技能继续按已定内容落实修订。
@@ -22,7 +39,7 @@ craft、review和XQY共用[买方罚则规则](hetong-craft/references/buyer-pen
 
 ## v2.0.2 审阅约束
 
-四个入口共同执行[统一审阅输出规则](hetong-word/references/review-rules.md)：固定条款命中不自动批注；意见通常一两句且不转介文件；双交付使用同一可见R问题编号；明确错误直接最小修订，中英以中文为准并同步；用户或流程要求简要报告时总篇幅最多2页，按实际渲染验页。明确只读/只批注和未确认商业条件仍受保护。
+四个入口共同执行[统一审阅输出规则](hetong-word/references/review-rules.md)：固定条款命中不自动批注；意见通常一两句且不转介文件；双交付的R编号及映射仅留内部，外发批注须独立完整；已有改文授权时对明确错误直接最小修订，中英以中文为准并同步；用户或流程要求简要报告时总篇幅最多2页，按实际渲染验页。明确只读/只批注和未确认商业条件仍受保护。
 
 ## Word操作与按需初始化
 
@@ -100,13 +117,13 @@ PiDeck需在本仓库根目录启动新会话并允许项目扩展；从未加�
 - `xqy快审，合同位置：……。`（或显式`$hetong-fast-xqy-v1`／Claude的`/hetong-fast-xqy-v1`）
 - `xqy快审，站乙方立场，合同位置：……。`（在对应论述中突出本方固定条款）
 
-XQY快审保留八项顺序，按本次甲方／乙方及实际买卖角色切换方向，并突出本方固定条款。默认交付两份Word：11pt宋体的详细审核报告，直接给出文字修订建议；保留无须修改的原文及历史的修订批注副本，简述注意或修订点。两份在内部按R编号映射；批注直接写清意见，显示对应R问题编号，不指向报告。遵守已有类别选择／排除，不弹整套问卷、一般建议不自动改写正文；明确错误按统一规则直接纠正。普通审核仍按原流程执行。详见[快审子技能](hetong-fast-xqy-v1/SKILL.md)。
+XQY快审保留八项顺序，按本次甲方／乙方及实际买卖角色切换方向，并突出本方固定条款。默认交付两份Word：11pt宋体的详细审核报告，直接给出文字修订建议；保留无须修改的原文及历史的修订批注副本，简述注意或修订点。两份在内部按R编号映射；批注直接写清意见，不写R问题编号或报告指引。遵守已有类别选择／排除，不弹整套问卷、一般建议不自动改写正文；明确错误按统一规则直接纠正。普通审核仍按原流程执行。详见[快审子技能](hetong-fast-xqy-v1/SKILL.md)。
 
 甲方按[类别选择](hetong-craft/references/buyer-category-selection.md)多选，乙方通过同一受理核心选择本方现有类别，再读取选中条款。当前[条款目录](hetong-craft/references/buyer-clause-catalog.json)保留原A01—A24的20项整合条款，新增M21/A25后共21项，按保交、必要、一般、其他、共管分类；不默认全选，不自动带入未选类别。乙方B01—B11及说明也在craft中，按用户逐条改稿分为必要10项、其他1项。内容以craft为准，review不复制第二份。
 
 [买卖条款使用指南](hetong-craft/references/trade-clause-guide.md)负责角色和适用边界。目录归并不把服务器品名、SN、压测等要求泛化为所有合同义务。类别选择不是商业条件确认，也不是追加或删除条款的授权。
 
-[按需协作](hetong-craft/references/agent-collaboration.md)默认继承主模型。[原生审阅显示](hetong-word/references/native-review-display.md)只在Word/WPS能力范围内指定；不能安全设置时保留原样并继续，不向正文加字色、底纹，也不改变历史作者。
+[按需协作](hetong-craft/references/agent-collaboration.md)按本次有效的协作指令选择模型，未指定时沿用主模型。[原生审阅显示](hetong-word/references/native-review-display.md)只在Word/WPS能力范围内指定；不能安全设置时保留原样并继续，不向正文加字色、底纹，也不改变历史作者。
 
 ## 履约时间轴共用规范
 
@@ -121,7 +138,9 @@ XQY快审保留八项顺序，按本次甲方／乙方及实际买卖角色切�
 保持相对引用有效，真实合同和任务成果不得混入技能包。Office环境放在用户数据或任务产出目录，技能中不放缓存、锁文件或虚拟环境。每次改动后运行：
 
 ```bash
+python3 .agents/skills/hetong-craft/scripts/test_task_files.py
 python3 .agents/skills/hetong-word/scripts/test_init.py
+"$PY" .agents/skills/hetong-word/scripts/test_audit_template.py
 "$PY" .agents/skills/hetong-word/scripts/test_brief_report.py
 python3 .agents/skills/hetong-craft/scripts/test_hetong_redline.py
 python3 .agents/skills/hetong-craft/scripts/test_word_reader.py
@@ -138,7 +157,7 @@ python3 .agents/skills/hetong-review/scripts/test_review_kit.py
 "$PY" .agents/skills/hetong-fast-xqy-v1/scripts/test_build_bundle.py
 ```
 
-快审生成测试中的`PY`使用现有Office Python（需要python-docx）。涉及路由、目录或frontmatter时，另做宿主发现与加载探针，确认发现craft、review、fast-xqy-v1和word四个入口且引用可读，无旧server入口。更新后的核验使用独立新进程；是否刷新已有对话按用户指令，不把发送刷新消息当成加载成功。
+快审生成、模板核验及简报测试中的`PY`使用现有Office Python（需要python-docx）。涉及路由、目录或frontmatter时，另做宿主发现与加载探针，确认发现craft、review、fast-xqy-v1和word四个入口且引用可读，无旧server入口。更新后的核验使用独立新进程；是否刷新已有对话按用户指令，不把发送刷新消息当成加载成功。
 
 涉及受理交互时，加载探针不构成验收：另验证PiDeck/Claude桌面界面、目标模型实际调用、两项以上同时选择及回传、取消/空选/超时和禁止越权写入。记录软件版本、模型实际标识、真实界面与模拟测试的区别。
 
@@ -146,7 +165,7 @@ python3 .agents/skills/hetong-review/scripts/test_review_kit.py
 
 开发和发布规则见[DEVELOPMENT.md](DEVELOPMENT.md)。历史验证不替代当前验证，当前记录见[VALIDATION.md](VALIDATION.md)。
 
-行为场景分别读取`hetong-craft/evals/evals.json`、`hetong-craft/evals/trade-evals.json`、`hetong-craft/evals/intake-evals.json`、`hetong-craft/evals/comment-evals.json`、`hetong-craft/evals/buyer-procurement-evals.json`和`hetong-craft/evals/buyer-penalty-evals.json`，不能只运行第一份。场景中的`files`均相对各自技能根目录解析；行为评测记录与单元回归结果分开，不能将预期答案当实际通过。
+检查各技能 `evals/*.json` 的全部场景，含买方采购与罚则、下游保函、[近期工作流](hetong-craft/evals/recent-workflows.json)、[指令与收尾](hetong-craft/evals/instruction-workflows.json)、审核和快审。场景中的`files`均相对各自技能根目录解析；行为评测记录与单元回归结果分开，不能将预期答案当实际通过。
 
 甲方采购本轮场景见`hetong-craft/evals/buyer-procurement-evals.json`，覆盖现货、仅预付款担保、双保函、法定不可抗力和最小修订；实际运行范围另记于`VALIDATION.md`。
 

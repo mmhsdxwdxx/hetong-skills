@@ -39,8 +39,8 @@ hetong_redline.py — 受限、可验证的 Word 红线（修订 + 批注）引�
           ]
 
       规则：old 非空、段内唯一；同一段落只允许一个 op；new 不得等于 old
-      （new 为空表示删除 old 片段）；替换必须给 reason，仅批注用 comment
-      （comment-only 不产生修订）。一个 op 只生成一条批注，不逐个小 diff 重复。
+      （new 为空表示删除 old 片段）；替换必须给 reason，设 add_comment=false 时理由仅留计划，仅批注用 comment
+      （comment-only 不产生修订）。一个 op 至多生成一条批注，不逐个小 diff 重复。
 
   apply input.docx plan.json -o result.docx --author '合同审阅'
       重新校验源文件 sha256、编辑内容与粒度（不信任 plan 里的定位或 XML），
@@ -1061,7 +1061,7 @@ def load_context(path, for_write=False):
 # --------------------------------------------------------------------------
 
 
-EDIT_KEYS = {"id", "para", "old", "new", "reason", "comment", "broad_reason"}
+EDIT_KEYS = {"id", "para", "old", "new", "reason", "comment", "broad_reason", "add_comment"}
 
 
 def normalize_edits(edits):
@@ -1102,6 +1102,10 @@ def normalize_edits(edits):
         if not has_new and not has_comment:
             raise InputError("edits[%d] 必须提供 new 或 comment" % idx)
         item = {"id": eid, "para": para, "old": old}
+        if "add_comment" in raw:
+            if not has_new or not isinstance(raw["add_comment"], bool):
+                raise InputError("edits[%d].add_comment 仅适用于替换，须为布尔值" % idx)
+            item["add_comment"] = raw["add_comment"]
         if has_new:
             new = raw.get("new")
             if not isinstance(new, str):
@@ -1111,7 +1115,7 @@ def normalize_edits(edits):
             reason = raw.get("reason")
             if not isinstance(reason, str) or not reason.strip():
                 raise InputError(
-                    "edits[%d].reason 必须是非空批注理由（替换会产生范围批注）" % idx
+                    "edits[%d].reason 必须是非空修订理由" % idx
                 )
             item["new"] = new
             item["reason"] = reason.strip()
@@ -1333,13 +1337,16 @@ def build_plan(ctx, edits, created_at=None):
             "diff": diff,
             "granularity": gran,
         }
+        if "add_comment" in edit:
+            op["add_comment"] = edit["add_comment"]
         if edit.get("broad_reason"):
             op["broad_reason"] = edit["broad_reason"]
         ops.append(op)
 
-    if len(ops) > 15:
+    comment_count = sum(op.get("add_comment", True) for op in ops)
+    if comment_count > 15:
         warnings.append(
-            "本计划将新增 %d 条批注（>15），建议复核批注数量" % len(ops)
+            "本计划将新增 %d 条批注（>15），建议复核批注数量" % comment_count
         )
 
     payload = plan_payload(ctx.sha256, normalized, ops, warnings)
@@ -1356,7 +1363,7 @@ def build_plan(ctx, edits, created_at=None):
         "edits": normalized,
         "ops": ops,
         "warnings": warnings,
-        "comment_count": len(ops),
+        "comment_count": comment_count,
         "fingerprint": {
             "algorithm": "sha256",
             "canonical": "json-sort-keys-utf8",
@@ -1403,6 +1410,7 @@ def validate_plan(ctx, plan):
         rebuilt["edits"] != plan.get("edits")
         or rebuilt["ops"] != plan.get("ops")
         or rebuilt["warnings"] != plan.get("warnings")
+        or rebuilt["comment_count"] != plan.get("comment_count")
     ):
         raise InputError("计划内容与源文件重新规划结果不一致（可能被篡改）")
     payload = plan_payload(
@@ -1658,31 +1666,24 @@ def rewrite_paragraph(
     if not emitted:
         raise InputError("段落 %s 未产生任何输出" % op["para"])
 
-    if op["kind"] == "comment":
-        indexes = [
-            i
-            for i, em in enumerate(emitted)
-            if em.kind == "equal" and em.src[1] > start and em.src[0] < end
+    final = [em.node for em in emitted]
+    if op.get("add_comment", True):
+        if op["kind"] == "comment":
+            indexes = [
+                i for i, em in enumerate(emitted)
+                if em.kind == "equal" and em.src[1] > start and em.src[0] < end
+            ]
+        else:
+            indexes = [i for i, em in enumerate(emitted) if em.kind == "changed"]
+        if not indexes:
+            raise InputError("段落 %s 未定位到批注锚区域" % op["para"])
+        after = indexes[-1] + 1
+        final[after:after] = [
+            make_comment_range(doc, prefix, "commentRangeEnd", comment_id),
+            make_comment_reference(doc, prefix, comment_id),
         ]
-    else:
-        indexes = [i for i, em in enumerate(emitted) if em.kind == "changed"]
-    if not indexes:
-        raise InputError("段落 %s 未定位到批注锚区域" % op["para"])
-    first, last = min(indexes), max(indexes)
-
-    cstart = make_comment_range(doc, prefix, "commentRangeStart", comment_id)
-    cend = make_comment_range(doc, prefix, "commentRangeEnd", comment_id)
-    cref = make_comment_reference(doc, prefix, comment_id)
-    comment_id += 1
-
-    final = []
-    for i, em in enumerate(emitted):
-        if i == first:
-            final.append(cstart)
-        final.append(em.node)
-        if i == last:
-            final.append(cend)
-            final.append(cref)
+        final.insert(indexes[0], make_comment_range(doc, prefix, "commentRangeStart", comment_id))
+        comment_id += 1
 
     # 只替换参与改写的文本 run；既有批注锚点（commentRangeStart/End 与
     # commentReference run）原位保留，不重建、不移动。
@@ -2118,42 +2119,42 @@ def build_result(ctx, plan, author, timestamp=None):
             rev_id, comment_id,
         )
         stats["revisions"] += rev_id - before_rev
+        if comment_id == this_comment_id:
+            continue
         stats["comments"] += 1
         body = op.get("reason") if op["kind"] == "replace" else op.get("comment")
         comments_data.append((this_comment_id, body or ""))
 
-    doc_bytes = serialize_like(ctx.doc_xml, ctx.doc)
-    existing_comments_part = ctx.pkg.has("word/comments.xml")
-    para_pool = collect_para_ids(ctx.pkg)
-    candidate_para_ids = [
-        stable_hex_token(f"comment-para:{cid}:{date}", para_pool)
-        for cid, _ in comments_data
-    ] if existing_comments_part else []
-    comments_bytes, is_new, used_para_ids = build_comments_part(
-        ctx.pkg, ctx, comments_data, author, date, candidate_para_ids
-    )
-    modern_bytes = extend_modern_comment_parts(
-        ctx.pkg,
-        [
-            (comments_data[i][0], used_para_ids[i])
-            for i in range(min(len(comments_data), len(used_para_ids)))
-        ],
-        author,
-    )
-    ct_bytes = ensure_content_type(ctx.pkg)
-    rels_bytes = ensure_comments_relationship(ctx.pkg)
-
-    replacements = {
-        "word/document.xml": doc_bytes,
-        "word/comments.xml": comments_bytes,
-        "[Content_Types].xml": ct_bytes,
-        "word/_rels/document.xml.rels": rels_bytes,
-    }
-    replacements.update(modern_bytes)
+    replacements = {"word/document.xml": serialize_like(ctx.doc_xml, ctx.doc)}
     additions = {}
-    if is_new:
-        additions["word/comments.xml"] = comments_bytes
-        replacements.pop("word/comments.xml")
+    if comments_data:
+        existing_comments_part = ctx.pkg.has("word/comments.xml")
+        para_pool = collect_para_ids(ctx.pkg)
+        candidate_para_ids = [
+            stable_hex_token(f"comment-para:{cid}:{date}", para_pool)
+            for cid, _ in comments_data
+        ] if existing_comments_part else []
+        comments_bytes, is_new, used_para_ids = build_comments_part(
+            ctx.pkg, ctx, comments_data, author, date, candidate_para_ids
+        )
+        modern_bytes = extend_modern_comment_parts(
+            ctx.pkg,
+            [
+                (comments_data[i][0], used_para_ids[i])
+                for i in range(min(len(comments_data), len(used_para_ids)))
+            ],
+            author,
+        )
+        ct_bytes = ensure_content_type(ctx.pkg)
+        rels_bytes = ensure_comments_relationship(ctx.pkg)
+
+        replacements["[Content_Types].xml"] = ct_bytes
+        replacements["word/_rels/document.xml.rels"] = rels_bytes
+        replacements.update(modern_bytes)
+        if is_new:
+            additions["word/comments.xml"] = comments_bytes
+        else:
+            replacements["word/comments.xml"] = comments_bytes
 
     result_bytes = zip_bytes_from_package(ctx.pkg, replacements, additions)
     stats["new_revision_ids"] = list(
@@ -2808,6 +2809,7 @@ def verify_core(input_pkg, result_pkg, plan):
     validate_plan(ctx, plan)
     rebuilt = build_plan(ctx, plan["edits"], created_at=plan.get("created_at"))
     ops = rebuilt["ops"]
+    comment_ops = [op for op in ops if op.get("add_comment", True)]
 
     # 1. 包结构与成员字节
     if result_pkg.issues:
@@ -2851,12 +2853,14 @@ def verify_core(input_pkg, result_pkg, plan):
             "结果文档命名空间前缀与源文件不一致：%r != %r"
             % (result_prefix, ctx.w_prefix)
         )
-    if not result_pkg.has("word/comments.xml"):
+    comments_bytes = None
+    if result_pkg.has("word/comments.xml"):
+        comments_bytes = result_pkg.get("word/comments.xml")
+        comments_doc = parse_xml(comments_bytes, "word/comments.xml")
+        if local_name(comments_doc.documentElement) != "comments":
+            errors.append("word/comments.xml 根元素不是 w:comments")
+    elif comment_ops or input_pkg.has("word/comments.xml"):
         raise PackageError("结果文件缺少 word/comments.xml")
-    comments_bytes = result_pkg.get("word/comments.xml")
-    comments_doc = parse_xml(comments_bytes, "word/comments.xml")
-    if local_name(comments_doc.documentElement) != "comments":
-        errors.append("word/comments.xml 根元素不是 w:comments")
     rels_doc = parse_xml(
         result_pkg.get("word/_rels/document.xml.rels"), "document.xml.rels"
     )
@@ -2968,12 +2972,12 @@ def verify_core(input_pkg, result_pkg, plan):
     rel_targets = _relations_comments_target(
         result_pkg.get("word/_rels/document.xml.rels")
     )
-    rel_ok = "word/comments.xml" in rel_targets
+    rel_ok = ("word/comments.xml" in rel_targets) == (comments_bytes is not None)
     if not rel_ok:
-        errors.append("结果文件缺少 comments 关系（Target=comments.xml）")
-    ct_ok = _has_comments_content_type(result_pkg.get("[Content_Types].xml"))
+        errors.append("结果文件缺少 comments 关系或存在悬空关系（Target=comments.xml）")
+    ct_ok = _has_comments_content_type(result_pkg.get("[Content_Types].xml")) == (comments_bytes is not None)
     if not ct_ok:
-        errors.append("结果文件缺少 comments 内容类型注册")
+        errors.append("结果文件缺少 comments 内容类型注册或存在悬空注册")
     checks["comments_registration"] = rel_ok and ct_ok
 
     # 5. 既有批注保留
@@ -3150,24 +3154,24 @@ def verify_core(input_pkg, result_pkg, plan):
 
     # 9. 批注内容与计划一致
     content_ok = True
-    for op, cid in zip(ops, new_comment_ids):
+    for op, cid in zip(comment_ops, new_comment_ids):
         got = result_comments.get(str(cid))
         want = op.get("reason") if op["kind"] == "replace" else op.get("comment")
         if got is None or "".join(got["text"].split()) != "".join((want or "").split()):
             content_ok = False
             errors.append("批注 %s 内容与计划不一致" % cid)
-    if len(new_comment_ids) != len(ops):
+    if len(new_comment_ids) != len(comment_ops):
         content_ok = False
         errors.append(
-            "新增批注数量 %d 与计划 op 数 %d 不一致"
-            % (len(new_comment_ids), len(ops))
+            "新增批注数量 %d 与计划批注数 %d 不一致"
+            % (len(new_comment_ids), len(comment_ops))
         )
     checks["comments_match_plan"] = content_ok
 
     # 10. 批注锚点在计划段落内
     anchor_para = _comment_anchor_paragraph_ids(result_doc, ctx.w_prefix)
     anchor_ok = True
-    for op, cid in zip(ops, new_comment_ids):
+    for op, cid in zip(comment_ops, new_comment_ids):
         pids = anchor_para.get(str(cid))
         if pids != {op["para"]}:
             anchor_ok = False
@@ -3492,7 +3496,8 @@ edits.json 格式（数组，每一项二选一）：
   替换/插入/删除：
     {"id":"R1","para":"RL0003","old":"段内唯一精确子串",
      "new":"目标文本（改写/包含 old；new 为空表示删除该片段；不得等于 old）",
-     "reason":"替换理由（成为范围批注）",
+     "reason":"替换理由（默认成为范围批注）",
+     "add_comment":false,
      "broad_reason":"可选，内部记录必要的大改原因，不代表用户确认"}
   仅批注：
     {"id":"C1","para":"RL0005","old":"段内唯一精确锚文本",
@@ -3501,7 +3506,7 @@ edits.json 格式（数组，每一项二选一）：
 规则摘要：
   - para 使用 inspect 输出的 RL0001 编号；同一段落只允许一个 op。
   - old 为空、跨段、段内命中 0 次或多次都拒绝。
-  - 一个 op 只产生一条批注；替换 op 必定给 reason，仅批注 op 不产生修订。
+  - 替换必须给 reason；add_comment 仅适用于替换，省略时写入批注，false 时只留修订。仅批注不产生修订。
   - old==new 属于空修改；new 为空表示删除 old，属于实质删除而非空修改。
   - 粒度统计仅供人工复核，超过提示值不拒绝计划，不要求额外确认。
   - 自动 diff 只是候选，须按修改事项检查边界；broad_reason 可选。

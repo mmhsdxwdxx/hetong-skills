@@ -1,11 +1,15 @@
 ---
 name: hetong-word
-description: 处理合同 Word 文件的读取、修订历史深读、真实留痕修改、范围批注、成品验证和可选页面预览。用于 hetong 系列需要操作 DOCX 或制作 Word 交付物时；合同判断、条款选择和商业条件仍由上游技能负责。
+description: 处理合同 Word 文件的读取、修订历史深读、真实留痕修改、范围批注、成品验证、脱敏模板与 ZIP 核验及可选页面预览。用于 hetong 系列需要操作 DOCX 或制作 Word 交付物时；合同判断、条款选择和商业条件仍由上游技能负责。
 ---
 
 # 合同 Word 操作
 
-**v2.0.2审阅规则**：先执行[统一审阅输出规则](references/review-rules.md)。批注仅针对真实问题，通常一两句，不转介文件；双交付批注与详细意见使用同号。一般任务中的明确错误直接在副本最小修订，批注按必要性保留，中英对照以中文为准并同步英文；简要报告总篇幅不超过两页。本次明确只读/只批注限制及未确认商业条件仍须遵守。
+**任务文件**　[每版新建文件夹，明确收尾才清理](../hetong-craft/references/task-files.md)。每个版本单独放在 `产出/vN版本/`，同版成品放一起，禁覆盖旧版。用户明确说“对本任务进行收尾”时，先盘点、再核对、再删除本任务全部中间产物，只留原始输入与历次版本成品。按用途区分截图、PDF、MD 等文件，禁止按后缀批删。仅说明规则或完成交付不触发清理。只收尾直接走该流程。
+
+按[本次用户指令](../hetong-craft/references/user-instructions.md)核定改动范围。明确纠正只替换被指明的事项，其他限制继续有效。
+
+**审阅输出**：先执行[统一审阅输出规则](references/review-rules.md)。批注仅针对真实问题，通常一两句，不转介文件；批注中不写问题编号，映射仅内部保留。交付前从最终 DOCX 逐条复核全部批注和回复。已有改文授权时，对明确错误在副本最小修订，批注按必要性保留，中英对照以中文为准并同步英文；简要报告总篇幅不超过两页。本次明确只读/只批注限制及未确认商业条件仍须遵守。
 
 **默认修订颗粒度**：按[修改事项分组](references/docx-redline.md#三默认修订粒度按修改事项分组)，同一事项适度合并，不同事项分别处理，保留原句骨架和未改的完整语句；不硬性限定字数、修订条数或每段组数。始终遵守最小修改、最关键修改和最小批注原则。
 
@@ -33,8 +37,8 @@ python3 <本技能>/scripts/init.py --profile core
 上游负责合同立场、事实、法律判断、条款及批注准确文字、已确认商业条件和允许操作。直接调用本技能也须有明确的操作范围；缺少的商业条件不得自行填写。
 
 - 源件只读、默认另存；保留既有修订、批注和样式，禁止为绕过工具限制接受/拒绝全部历史。
-- 沿用本次有效授权，不重复索要批准。一般审核可按统一规则纠正明确错误；本次明确只读或仅批注时不允许改正文。真实合同的受理和类别选择仍使用 [craft 受理流程](../hetong-craft/references/host-intake.md)，XQY沿用其专用授权，不另造回执。
-- 执行[审阅隐私](references/review-privacy.md)：批注、回复、修订文字及理由独立完整，不含内部报告名称、路径、链接或“详见/参见”。双交付允许独立完整意见前显示同一R编号；技术映射单独记录。
+- 沿用本次有效授权，不重复索要批准。已有副本改文权限时可按统一规则纠正明确错误；本次明确只读或仅批注时不允许改正文。真实合同的受理和类别选择仍使用 [craft 受理流程](../hetong-craft/references/host-intake.md)，XQY沿用其专用授权，不另造回执。
+- 执行[审阅隐私](references/review-privacy.md)：批注、回复、修订文字及理由独立完整，不含内部报告名称、路径、链接或“详见/参见”。双交付也不显示内部编号。按该规则运行成品审计的 `--external` 检查，历史残留须单列。
 - 新增批注仍由上游按[触发标准](../hetong-craft/references/comment-policy.md)判断。操作技能不增加新的审核意见或改写已定措辞。
 - 默认用 WPS 打开和原生验收，只有用户明确指定 Microsoft Word 程序时才使用它；见[客户端与显示](references/native-review-display.md)。不修改系统文件关联。
 
@@ -49,6 +53,7 @@ python3 <本技能>/scripts/init.py --profile core
 | 历史重叠、复杂结构、清洁稿派生 | [工具边界与替代路径](references/word-operation-paths.md) |
 | 两版未留痕改动 | [未留痕检查](references/hidden-change-review.md)，`scripts/hidden_change.py` |
 | 成品历史、锚点、包结构及本轮留痕统计 | `scripts/audit_docx_review.py`；用 `--before` 指定基线，统计口径见[红线交付](references/docx-redline.md#六验证与交付) |
+| 脱敏复用副本与 ZIP | [模板核验](references/template-audit.md)，`scripts/audit_template.py` 只读扫描，业务范围按[选样与复用](../hetong-craft/references/template-reuse.md) |
 | 简要报告两页检查 | `scripts/verify_brief_report.py --source 报告.docx --manifest 渲染清单.json`，核对实际PDF页数及指纹 |
 | 可选预览及共用 Office 工具 | [预览与 Office 工作流](references/office-workflow.md)，`scripts/office_kit.py` |
 

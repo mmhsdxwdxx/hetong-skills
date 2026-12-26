@@ -1377,39 +1377,44 @@ class WordReader:
                 })
         return result
 
+    def text_view(self, mode: str, *, retained: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
+        """Build a read-only view, retaining the accepted state of specified common paragraphs."""
+        blocks: list[dict[str, Any]] = []
+        pending_join = False
+        for paragraph in self.paragraphs:
+            view = "accepted" if paragraph["id"] in retained else mode
+            excluded_key = f"{view}_excluded"
+            if paragraph[excluded_key]:
+                pending_join = False
+                continue
+            text = paragraph[f"{view}_text"]
+            mark = paragraph["paragraph_mark"]
+            if not text and not mark["inserted"] and not mark["deleted"]:
+                pending_join = False
+                continue
+            join = pending_join and blocks and blocks[-1]["flow"] == paragraph["flow"]
+            if join:
+                block = blocks[-1]
+                block["text"] = normalize_text(block["text"] + text)
+                block["paragraph_ids"].append(paragraph["id"])
+                block["locations"].append(paragraph["location"])
+            else:
+                blocks.append({
+                    "mode": mode,
+                    "paragraph_ids": [paragraph["id"]],
+                    "locations": [paragraph["location"]],
+                    "flow": paragraph["flow"],
+                    "story": paragraph["story"],
+                    "text": text,
+                    "clause_id": paragraph["clause_id"],
+                    "clause_path": paragraph["clause_path"],
+                    "heading": paragraph["heading"],
+                })
+            pending_join = mark["deleted"] if view == "accepted" else mark["inserted"]
+        return blocks
+
     def _build_views(self) -> dict[str, list[dict[str, Any]]]:
-        views: dict[str, list[dict[str, Any]]] = {"accepted": [], "original": [], "markup": []}
-        for mode in ("accepted", "original"):
-            pending_join = False
-            for paragraph in self.paragraphs:
-                excluded_key = "accepted_excluded" if mode == "accepted" else "original_excluded"
-                if paragraph[excluded_key]:
-                    pending_join = False
-                    continue
-                text = paragraph[f"{mode}_text"]
-                mark = paragraph["paragraph_mark"]
-                if not text and not mark["inserted"] and not mark["deleted"]:
-                    pending_join = False
-                    continue
-                join = pending_join and views[mode] and views[mode][-1]["flow"] == paragraph["flow"]
-                if join:
-                    block = views[mode][-1]
-                    block["text"] = normalize_text(block["text"] + text)
-                    block["paragraph_ids"].append(paragraph["id"])
-                    block["locations"].append(paragraph["location"])
-                else:
-                    views[mode].append({
-                        "mode": mode,
-                        "paragraph_ids": [paragraph["id"]],
-                        "locations": [paragraph["location"]],
-                        "flow": paragraph["flow"],
-                        "story": paragraph["story"],
-                        "text": text,
-                        "clause_id": paragraph["clause_id"],
-                        "clause_path": paragraph["clause_path"],
-                        "heading": paragraph["heading"],
-                    })
-                pending_join = mark["deleted"] if mode == "accepted" else mark["inserted"]
+        views = {"accepted": self.text_view("accepted"), "original": self.text_view("original"), "markup": []}
         for paragraph in self.paragraphs:
             if paragraph["markup_text"] or paragraph["hidden_text"] or paragraph["row_states"] or paragraph["cell_states"] or paragraph["comment_ids"]:
                 views["markup"].append({

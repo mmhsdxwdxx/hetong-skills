@@ -58,7 +58,7 @@ PPTX 清单给出每页 `shape_id`、段落、字体、表格、备注、位置�
   "schema": "contact-pptx-plan/1",
   "source": "原件/审阅汇报.pptx",
   "source_sha256": "<inspect 返回的 64 位哈希>",
-  "output": "产出/审阅汇报_v2_修订稿.pptx",
+  "output": "产出/v2版本/审阅汇报_v2_修订稿.pptx",
   "operations": [
     {"id": "O-001", "op": "replace_text", "slide": 3, "shape_id": 12,
      "paragraph": 2, "old": "30%", "new": "40%"},
@@ -102,7 +102,7 @@ python3 $O pptx apply 修改计划.json --commit \
 全部文件修改完成后统一渲染，而不是改一处开一次桌面程序：
 
 ```bash
-python3 $O render 产出/*.docx 产出/*.pptx --out 产出/_预览 --dpi 120
+python3 $O render 产出/v2版本/*.docx 产出/v2版本/*.pptx --out 产出/v2版本/中间产物/预览 --dpi 120
 ```
 
 同一次调用中多个文件只启动 **一个** LibreOffice 无头进程。输出包括：

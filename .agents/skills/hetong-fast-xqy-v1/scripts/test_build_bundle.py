@@ -29,13 +29,13 @@ def make_case(root):
     doc.save(source)
     data = json.loads((HERE.parent / 'assets/example-report.json').read_text())
     data['title'] = '虚构采购合同 双文件审阅样张'
-    data['basics']['conclusion'] = '纯虚构样张；通过编号联系报告详细建议和原稿批注。'
+    data['basics']['conclusion'] = '本样张用虚构条款演示开票、交接和验收三项审核意见。'
     for item in bundle.report.report_items(data):
         item.pop('fixed_clauses', None); item.pop('sample', None)
     for item in data['sections']:
         if item['id'] not in (2, 4, 5):
             item.update(status='待核实', location='虚构样张范围之外',
-                        observation='本样张仅展示三项编号对应，未提供本主题的完整背景。',
+                        observation='本样张未提供本主题的完整背景。',
                         recommendation='真实审核须按完整合同核对；本样张不就此作实体结论。')
     data['sections'][0]['observation']='原稿约定收款后30日开票，但缺少错误更正与逾期处理。'
     data['sections'][2].update(status='已具备', observation='原稿已有经办人员确认序列号清单的要求，正文保留。')
@@ -91,8 +91,8 @@ class BundleTests(unittest.TestCase):
             comments = ET.fromstring(z.read('word/comments.xml'))
             text = ''.join(comments.itertext())
             for issue in self.data['issues']:
-                self.assertIn(issue['id'] + '｜', text)
                 self.assertIn(issue['comment_summary'], text)
+                self.assertNotIn(issue['id'], text)
             self.assertNotIn(result['report'], text)
             self.assertNotIn('详见', text)
             self.assertNotIn('报告', text)
@@ -130,6 +130,9 @@ class BundleTests(unittest.TestCase):
 
     def test_unclassified_replacement_and_comments_only_are_rejected(self):
         self.data['issues'][0]['anchors'][0]['replacement']='不得擅自实施一般建议'
+        save_case(self.input,self.data)
+        with self.assertRaises(bundle.report.ReportError):bundle.build(self.input,self.out)
+        self.data['issues'][0]['anchors'][0]['replacement']='按R-002所述内容替换'
         save_case(self.input,self.data)
         with self.assertRaises(bundle.report.ReportError):bundle.build(self.input,self.out)
         self.data['issues'][0]['type']='correction'
@@ -250,6 +253,51 @@ class BundleTests(unittest.TestCase):
             oldins=doc.find(".//w:ins[@w:id='42']",NS)
             self.assertIsNotNone(oldins);self.assertEqual(''.join(oldins.itertext()),'历史新增内容')
         self.assertTrue(bundle.verify_bundle(self.out)['ok'])
+
+    def test_historical_private_review_text_blocks_external_delivery(self):
+        engine=bundle.engine;ctx=engine.load_context(str(self.source),for_write=True)
+        oldplan=engine.build_plan(ctx,[{'id':'old','para':'RL0005','old':'本段仅供历史审阅保留测试。',
+                                        'comment':'历史批注保留，当前正文不变'}])
+        oldbytes,_=engine.build_result(ctx,oldplan,'旧审阅',timestamp='2000-01-01T00:00:00Z')
+        # 模拟既有历史残留：仅测试夹具直接改写历史 comments.xml；生成器不得采用这种方式处理真实文件。
+        members={}
+        with ZipFile(io.BytesIO(oldbytes)) as z:
+            for name in z.namelist(): members[name]=z.read(name)
+        members['word/comments.xml']=members['word/comments.xml'].replace('当前正文不变'.encode(), '历史批注写有 R-009 内部映射，不得外发'.encode())
+        with ZipFile(self.source,'w') as z:
+            for name,blob in members.items(): z.writestr(name,blob)
+        self.data['bundle']['source_sha256']=bundle.sha(self.source.read_bytes());save_case(self.input,self.data)
+        with self.assertRaises(bundle.report.ReportError) as caught:
+            bundle.build(self.input,self.out)
+        self.assertIn('不能直接外发', str(caught.exception))
+        self.assertFalse(self.out.exists())
+
+    def test_final_product_is_reextracted_for_mapping(self):
+        result=bundle.build(self.input,self.out)
+        self.assertIn('external_audit', result)
+        self.assertEqual(result['report_review']['comments'], 0)
+        self.assertEqual(result['report_review']['revisions'], 0)
+        audit=result['external_audit']
+        self.assertEqual(audit['summary']['comments'], 3)
+        self.assertNotIn('comments', audit)
+        extracted=json.loads((self.out/'核验/external-audit.json').read_text())
+        self.assertEqual(len(extracted['comments']), 3)
+        self.assertTrue(all('word_comment_id' in mapping for mapping in result['mappings']))
+
+
+    def test_report_cannot_contain_unexpected_review_marks(self):
+        result = bundle.build(self.input, self.out)
+        with self.assertRaises(bundle.report.ReportError):
+            bundle.audit_report(self.out / result['comments'])
+
+    def test_tampered_comment_id_mapping_rejected(self):
+        bundle.build(self.input, self.out)
+        path = self.out / '核验/pair-manifest.json'
+        manifest = json.loads(path.read_text())
+        manifest['mappings'][0]['word_comment_id'] = '9999'
+        save_case(path, manifest)
+        with self.assertRaises(bundle.report.ReportError):
+            bundle.verify_bundle(self.out)
 
 
 if __name__=='__main__': unittest.main(verbosity=2)

@@ -23,6 +23,134 @@ def run_cli(*args, expected=0):
 
 
 class ReviewKitTest(unittest.TestCase):
+    def test_prepayment_guarantee_check_explicit_events_and_coverage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory) / "ledger.json"
+            ledger.write_text(json.dumps({
+                "scope": {"prepayment_ids": ["PP-01", "PP-02"], "guarantee_ids": ["BG-01", "BG-02"], "currency": "CNY", "unit": "元"},
+                "prepayments": [
+                    {"id": "PP-01", "principal": "1000", "events": [
+                        {"id": "PP-01-P", "type": "payment", "amount": "1000"},
+                        {"id": "PP-01-O", "type": "offset", "amount": "300"},
+                        {"id": "PP-01-R", "type": "refund", "amount": "100"},
+                        {"id": "PP-01-C", "type": "compensation", "amount": "50"},
+                    ]},
+                    {"id": "PP-02", "principal": "600", "events": [
+                        {"id": "PP-02-P1", "type": "payment", "amount": "250"},
+                        {"id": "PP-02-P2", "type": "payment", "amount": "350"},
+                        {"id": "PP-02-O", "type": "offset", "amount": "200"},
+                    ]},
+                ],
+                "guarantees": [
+                    {"id": "BG-01", "events": [
+                        {"id": "BG-01-I", "type": "issued", "amount": "700"},
+                        {"id": "BG-01-R", "type": "actual_reduction", "amount": "100"},
+                        {"id": "BG-01-P", "type": "claim_payout", "amount": "50"},
+                    ]},
+                    {"id": "BG-02", "events": [
+                        {"id": "BG-02-I", "type": "issued", "amount": "500"},
+                        {"id": "BG-02-R", "type": "actual_reduction", "amount": "100"},
+                    ]},
+                    {"id": "BG-OUT-OF-SCOPE"},
+                ],
+                "coverage": [
+                    {"id": "CV-01", "prepayment_id": "PP-01", "guarantee_id": "BG-01", "amount": "500"},
+                    {"id": "CV-02", "prepayment_id": "PP-02", "guarantee_id": "BG-02", "amount": "300"},
+                ],
+            }, ensure_ascii=False), encoding="utf-8")
+            result = json.loads(run_cli("prepayment-guarantee-check", ledger).stdout)
+            self.assertEqual(result["prepayments"][0]["unoffset_principal"], "550.00")
+            self.assertEqual(result["prepayments"][0]["gap"], "50.00")
+            self.assertEqual(result["prepayments"][1]["unoffset_principal"], "400.00")
+            self.assertEqual(result["totals"], {
+                "unoffset_principal": "950.00", "coverage": "800.00", "gap": "150.00", "guarantee_balance": "950.00",
+            })
+            self.assertEqual(result["guarantees"][0]["balance"], "550.00")
+            self.assertEqual(result["guarantees"][0]["status"], "issued")
+            self.assertEqual(result["prepayments"][1]["events"][0]["remaining_after"], "250.00")
+
+    def test_prepayment_guarantee_check_rejects_bad_ledgers(self):
+        base = {
+            "scope": {"prepayment_ids": ["PP-01"], "guarantee_ids": ["BG-01"], "currency": "CNY", "unit": "元"},
+            "prepayments": [{"id": "PP-01", "principal": "100", "events": [
+                {"id": "P-1", "type": "payment", "amount": "100"},
+            ]}],
+            "guarantees": [{"id": "BG-01", "events": [
+                {"id": "G-1", "type": "issued", "amount": "100"},
+            ]}],
+            "coverage": [],
+        }
+        cases = [
+            (lambda x: x["prepayments"][0]["events"].insert(0, {"id":"P-0", "type":"offset", "amount":"5"}), "超过未冲本金"),
+            (lambda x: x["guarantees"][0]["events"].insert(0, {"id":"G-0", "type":"actual_reduction", "amount":"1"}), "先开立"),
+            (lambda x: x["prepayments"][0]["events"][0].update({"unit":"万元"}), "unit 与 scope 不一致"),
+            (lambda x: x["prepayments"][0]["events"][0].update({"amount":"1e100000000"}), "精度"),
+            (lambda x: x["prepayments"][0]["events"].append({"id": "P-2", "type": "offset", "amount": "101"}), "超过未冲本金"),
+            (lambda x: x["guarantees"][0]["events"].append({"id": "G-2", "type": "actual_reduction", "amount": "101"}), "超过可用余额"),
+            (lambda x: x["prepayments"][0]["events"][0].update({"amount": "NaN"}), "有限金额"),
+            (lambda x: x["prepayments"][0]["events"].append({"id": "G-1", "type": "payment", "amount": "0"}), "重复事件 ID"),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            for index, (mutate, expected_text) in enumerate(cases, 1):
+                ledger = Path(directory) / f"bad-{index}.json"
+                data = json.loads(json.dumps(base))
+                mutate(data)
+                ledger.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                failed = run_cli("prepayment-guarantee-check", ledger, expected=2)
+                self.assertIn(expected_text, failed.stderr)
+
+    def test_prepayment_guarantee_check_expiry_currency_and_precision_guards(self):
+        base = {
+            "scope": {"prepayment_ids": ["PP-01"], "guarantee_ids": ["BG-01"], "currency": "CNY", "unit": "元"},
+            "prepayments": [{"id": "PP-01", "principal": "100", "events": [
+                {"id": "P-1", "type": "payment", "amount": "100"},
+            ]}],
+            "guarantees": [{"id": "BG-01", "events": [
+                {"id": "G-1", "type": "issued", "amount": "100"},
+            ]}],
+            "coverage": [],
+        }
+        cases = [
+            (lambda x: x["guarantees"][0]["events"].append({"id": "G-2", "type": "expired", "amount": "1"}), "一次性核销全部剩余余额"),
+            (lambda x: (x["guarantees"][0]["events"].extend([
+                {"id": "G-2", "type": "expired", "amount": "100"},
+                {"id": "G-3", "type": "actual_reduction", "amount": "0"},
+            ])), "到期后不得再有其他事件"),
+            (lambda x: x["scope"].pop("currency"), "scope.currency"),
+            (lambda x: x["prepayments"][0].update({"currency": "USD"}), "currency 与 scope 不一致"),
+            (lambda x: x["prepayments"][0].update({"principal": "1,5"}), "合法有限金额"),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            for index, (mutate, expected_text) in enumerate(cases, 1):
+                ledger = Path(directory) / f"guard-{index}.json"
+                data = json.loads(json.dumps(base))
+                mutate(data)
+                ledger.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                failed = run_cli("prepayment-guarantee-check", ledger, expected=2)
+                self.assertIn(expected_text, failed.stderr)
+
+            tiny = Path(directory) / "tiny.json"
+            tiny.write_text(json.dumps({
+                "scope": {"prepayment_ids": ["PP-TINY"], "guarantee_ids": [], "currency": "CNY", "unit": "元"},
+                "prepayments": [{"id": "PP-TINY", "principal": "0.001", "events": [
+                    {"id": "PT-1", "type": "payment", "amount": "0.001"},
+                ]}],
+                "guarantees": [], "coverage": [],
+            }, ensure_ascii=False), encoding="utf-8")
+            result = json.loads(run_cli("prepayment-guarantee-check", tiny).stdout)
+            self.assertEqual(result["prepayments"][0]["gap"], "0.001")
+
+            half_up = Path(directory) / "half-up.json"
+            half_up.write_text(json.dumps({
+                "scope": {"prepayment_ids": ["PP-HALF"], "guarantee_ids": [], "currency": "CNY", "unit": "元"},
+                "prepayments": [{"id": "PP-HALF", "principal": "1.005", "events": [
+                    {"id": "PH-1", "type": "payment", "amount": "1.005"},
+                ]}],
+                "guarantees": [], "coverage": [],
+            }, ensure_ascii=False), encoding="utf-8")
+            result = json.loads(run_cli("prepayment-guarantee-check", half_up).stdout)
+            self.assertEqual(result["prepayments"][0]["unoffset_principal"], "1.01")
+
     def test_tax_net_and_gross(self):
         result = json.loads(run_cli("calc-tax", "--net", "100000", "--rate", "6%").stdout)
         self.assertEqual(result, {**result, "net": "100000.00", "tax": "6000.00", "gross": "106000.00"})
