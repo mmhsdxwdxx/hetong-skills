@@ -55,7 +55,8 @@ def protect_inputs(output: Path | None, inputs: list[Path]) -> None:
         return
     destination = output.expanduser().resolve()
     protected = {p.expanduser().resolve() for p in inputs}
-    if destination in protected:
+    if destination in protected or (destination.exists() and any(
+            p.exists() and p.samefile(destination) for p in protected)):
         raise ValueError(f"输出不得覆盖输入文件：{destination}")
 
 
@@ -423,6 +424,16 @@ def command_tax_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_prepayment_guarantee_check(args: argparse.Namespace) -> int:
+    from prepayment_guarantee import check_ledger
+
+    protect_inputs(args.output, [args.ledger])
+    data = json.loads(args.ledger.read_text(encoding="utf-8-sig"), parse_float=Decimal)
+    result = check_ledger(data, args.places)
+    write_data(result, args.output)
+    return 0
+
+
 def parse_id_blocks(text: str, prefix: str) -> tuple[dict[str, str], list[str]]:
     pattern = re.compile(rf"^###\s+({re.escape(prefix)}-\d+)[^\n]*$", re.M)
     matches = list(pattern.finditer(text))
@@ -774,6 +785,19 @@ def build_parser() -> argparse.ArgumentParser:
     ledger.add_argument("--places", type=int, default=2)
     ledger.add_argument("-o", "--output", type=Path)
     ledger.set_defaults(func=command_tax_check)
+
+    balance = sub.add_parser(
+        "prepayment-guarantee-check",
+        help="按显式事件和覆盖映射复算分批预付款未冲本金、保函余额及缺口",
+    )
+    balance.add_argument(
+        "ledger",
+        type=Path,
+        help="含 scope、prepayments、guarantees、coverage 的 JSON 台账",
+    )
+    balance.add_argument("--places", type=int, default=2)
+    balance.add_argument("-o", "--output", type=Path)
+    balance.set_defaults(func=command_prepayment_guarantee_check)
 
     total = sub.add_parser("sum", help="用 Decimal 复算分项/付款总额及差异")
     total.add_argument("--values", nargs="+", required=True, type=decimal_value)

@@ -38,16 +38,16 @@
 
 ## 命令行为
 
-默认使用`build_bundle.py`生成两份Word，并用同一`issues`数据建立报告、批注和映射。事项`section`决定其在八项或框架外问题下的位置；建议修订、履约注意及待核实分开标记。新任务的详细修订建议放`issues.suggestion`，不要只藏在无编号`sample`中。`comment_summary`必须独立完整，不含文件指引和技术索引；生成器添加同一R问题编号，不附加报告名或文件指引。技术映射另存。
+默认使用`build_bundle.py`生成两份Word，并用同一`issues`数据建立报告、批注和映射。事项`section`决定其在八项或框架外问题下的位置；建议修订、履约注意及待核实分开标记。新任务的详细修订建议放`issues.suggestion`，不要只藏在无编号`sample`中。`comment_summary`必须独立完整，不含文件指引、技术索引或R问题编号；生成器不把R号写入批注文字，R号仅用于内部报告和技术映射。技术映射另存。
 
 以下`build_report.py`只用于用户明确只要报告或兼容旧输入：
 
 ```bash
-"$PY" scripts/build_report.py --input /绝对路径/快审数据.json --out /绝对路径/产出/合同名称_v1_XQY快审报告.docx --dry-run
-"$PY" scripts/build_report.py --input /绝对路径/快审数据.json --out /绝对路径/产出/合同名称_v1_XQY快审报告.docx
+"$PY" scripts/build_report.py --input /绝对路径/快审数据.json --out /绝对路径/产出/v1版本/合同名称_v1_XQY快审报告.docx --dry-run
+"$PY" scripts/build_report.py --input /绝对路径/快审数据.json --out /绝对路径/产出/v1版本/合同名称_v1_XQY快审报告.docx
 ```
 
-成功同时生成同名`.md`、`.build.json`；后者记输入／输出SHA和结构检查，**不代表法源／实质／视觉验收通过**。已有输出拒绝覆盖，修改后用新版本文件名。拒绝写入`原件/`及输入原件路径。`--dry-run`不创建任何目录或文件。
+成功同时生成同名`.md`、`.build.json`；后者记输入／输出SHA和结构检查，**不代表法源／实质／视觉验收通过**。已有输出拒绝覆盖，修改后新建下一版本目录并使用相应版本号。收尾时清除仅供过程使用的同名 Markdown、构建记录和预览。拒绝写入`原件/`及输入原件路径。`--dry-run`不创建任何目录或文件。
 
 生成后用hetong现有Office工具渲染两份文件。Codex先查看workspace dependencies实际返回的能力，不假定存在bundled LibreOffice；可用时复用，否则采用已验证的hetong隔离环境及本机LibreOffice。Windows快审生成器使用隔离环境的Scripts/python.exe，LibreOffice采用本机Windows可执行文件。批注稿保留原稿排版，不应用本页报告字体模板；原生批注另验锚点和历史。保留渲染、双向编号核验及原件未变记录。内部PDF、PNG、虚构样张仅作验收，不作为真实合同报告；PDF通过不等于Word/WPS原生显示及往返已通过。
 

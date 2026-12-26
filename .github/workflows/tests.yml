@@ -32,6 +32,7 @@ jobs:
           python scripts/test_build_workbuddy.py
           python scripts/test_install.py
           if [ "${{ matrix.python-version }}" = "3.12" ]; then
+            python .agents/skills/hetong-craft/scripts/test_task_files.py
             python .agents/skills/hetong-word/scripts/test_init.py
           fi
 
@@ -47,6 +48,7 @@ jobs:
         run: |
           python .agents/skills/hetong-fast-xqy-v1/scripts/test_build_report.py
           python .agents/skills/hetong-fast-xqy-v1/scripts/test_build_bundle.py
+          python .agents/skills/hetong-word/scripts/test_audit_template.py
           python .agents/skills/hetong-word/scripts/test_brief_report.py
 
   windows:

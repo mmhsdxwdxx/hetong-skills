@@ -351,6 +351,79 @@ class TestInspect(Base):
 
 
 class TestApplyReplace(Base):
+    def test_revise_without_adding_any_comment_parts(self):
+        docx = self.write("silent.docx", p(r("甲放签收。")) + p(r("重复重复。")))
+        before = cr.sha256_file(docx)
+        code, plan, _ = self.plan(docx, [
+            {"id": "R-011", "para": "RL0001", "old": "甲放", "new": "甲方",
+             "reason": "修正笔误。", "add_comment": False},
+            {"id": "R-012", "para": "RL0002", "old": "重复重复", "new": "重复",
+             "reason": "删除叠字。", "add_comment": False},
+        ])
+        self.assertEqual(code, 0, plan)
+        self.assertEqual(plan["comment_count"], 0)
+        code, report = self.apply(docx)
+        self.assertEqual(code, 0, report)
+        self.assertTrue(report["new_revisions"])
+        self.assertEqual(report["new_comments"], [])
+        with zipfile.ZipFile(docx) as source, zipfile.ZipFile(self.path("result.docx")) as final:
+            self.assertEqual(set(final.namelist()), set(source.namelist()))
+            self.assertNotIn("word/comments.xml", final.namelist())
+            for name in source.namelist():
+                if name != "word/document.xml":
+                    self.assertEqual(source.read(name), final.read(name))
+            xml = final.read("word/document.xml")
+            for marker in (b"comment", b"R-011", "修正笔误".encode()):
+                self.assertNotIn(marker, xml)
+        self.assertEqual(before, cr.sha256_file(docx))
+        code, checks = self.verify(docx)
+        self.assertEqual(code, 0, checks)
+        self.assertTrue(checks["checks"]["reject_equals_baseline"])
+        self.assertTrue(checks["checks"]["accept_matches_target"])
+
+    def test_mixed_plan_counts_and_anchors_only_requested_comments(self):
+        docx = self.write("mixed.docx", p(r("甲放签收。")) + p(r("收货日。")) + p(r("签章时。")))
+        code, plan, _ = self.plan(docx, [
+            {"id":"first","para":"RL0001","old":"甲放","new":"甲方","reason":"仅改字。","add_comment": False},
+            {"id":"note","para":"RL0002","old":"收货日","comment":"请核实收货凭证。"},
+            {"id":"last","para":"RL0003","old":"签章","new":"盖章","reason":"双方已确认盖章。"},
+        ])
+        self.assertEqual(code, 0, plan)
+        self.assertEqual(plan["comment_count"], 2)
+        code, result = self.apply(docx)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(len(result["new_comments"]), 2)
+        comments = self.read_docx_part(self.path("result.docx"), "word/comments.xml")
+        self.assertNotIn("仅改字".encode(), comments)
+        self.assertIn("核实收货凭证".encode(), comments)
+        self.assertIn("双方已确认盖章".encode(), comments)
+        self.assertEqual(self.verify(docx)[0], 0)
+        plan["ops"][0]["add_comment"] = True
+        with self.assertRaises(cr.InputError):
+            cr.validate_plan(cr.load_context(docx, for_write=True), plan)
+
+    def test_false_does_not_delete_older_comments_or_revisions(self):
+        body = (p('<w:ins w:id="8" w:author="原审阅人">' + r('旧修订') + '</w:ins>')
+                + p('<w:commentRangeStart w:id="4"/>', r("旧选区"), '<w:commentRangeEnd w:id="4"/>',
+                    '<w:r><w:commentReference w:id="4"/></w:r>') + p(r('甲放。')))
+        docx = self.write("past.docx", body, extras={"word/comments.xml": COMMENTS_PART})
+        ctx = cr.load_context(docx, for_write=True)
+        plan = cr.build_plan(ctx, [{"id":"x","para":"RL0003","old":"甲放","new":"甲方",
+                                   "reason":"笔误。","add_comment":False}])
+        blob, _ = cr.build_result(ctx, plan, '合同审阅')
+        result = cr.package_from_bytes(blob, "out.docx")
+        self.assertEqual(ctx.pkg.get('word/comments.xml'), result.get('word/comments.xml'))
+        self.assertIn("旧修订".encode(), result.get('word/document.xml'))
+        self.assertTrue(cr.verify_core(ctx.pkg, result, plan)['ok'])
+
+    def test_comment_switch_rejects_non_boolean_or_comment_only(self):
+        base = {"id":"x","para":"RL0001","old":"甲放"}
+        for flag in (0, "false", None, []):
+            with self.subTest(flag=flag), self.assertRaises(cr.InputError):
+                cr.normalize_edits([dict(base, new="甲方", reason="笔误。", add_comment=flag)])
+        with self.assertRaises(cr.InputError):
+            cr.normalize_edits([dict(base, comment="请更正。", add_comment=False)])
+
     def test_replacement_across_styled_runs(self):
         body = p(
             r("合同金额为", rpr(bold=True)),
@@ -1808,7 +1881,9 @@ class TestReviewPrivacy(Base):
         source = self.write('private.docx', p(r('付款期限为十日。')))
         before = cr.sha256_file(source)
         for text in ['详见《内部审核报告.docx》第2项。', '建议参见另一份文件。',
-                     '请按报告文本完善。', '请按Q-002修改。',
+                     'Ｒ－００１｜建议明确起算点。', '请核对R002。', '【Q-029】待确认。',
+                     '按M03、B07修改。', 'RL0006 请重写。', '查看 https://example.invalid/record',
+                     'See R-002 for details.', '请按报告文本完善。', '请按Q-002修改。',
                      '请查阅内部底稿。', 'See the internal report for details.',
                      '请打开 /Users/example/private.md 核对。',
                      '详 见《审核报告．ＤＯＣＸ》。']:

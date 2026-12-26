@@ -6,15 +6,13 @@
 
 ### 1. 基线确认
 
-- 以用户当前保存的文件为基线，不恢复历史版本、不与旧稿比较（除非用户
-  明确要求对比）；
+- 以本次指定的实际文件为基线。多轮续改、重做、合并意见或重建留痕按[版本交接](version-handoff.md)分清底稿和对照稿；
 - 含修订/批注的 DOCX，先用 `scripts/word_reader.py analyze` 读取原文、接受视图、
   标记视图、时间线、批注线程和条款变化链（见 [Word 深读](../../hetong-word/references/word-deep-read.md)）；
   未读完这些视图前不开始改写，也不自动接受/拒绝历史修订；
 - 全文 `extract`，通读；属于合同族的，同时提取存在接口的关联文件；
 - 从已有指令核对改动权限与输出方式，已明确时不再询问：清洁稿、未接受红线稿或仅批注稿；红线/批注只另存副本，
-  先检查已有修订，禁止自动接受历史变更。普通清洁稿是否改写原件（自动备份）或另存；是否允许
-  顺帯修正发现的明显错误（默认不允许，只报告）。PPTX 只能另存精修稿，没有可接受的修订痕迹，
+  先检查已有修订，禁止自动接受历史变更。清洁稿默认另存。顺带纠错依[统一审阅规则](../../hetong-word/references/review-rules.md)及本次范围判断，明确限定修改位置时其余只报告。PPTX 只能另存精修稿，没有可接受的修订痕迹，
   必须用计划预演并明确告知用户“这是无修订标记的内容修改”。
 
 ### 2. 变更影响面分析（动笔前）
@@ -37,7 +35,7 @@
 ### 3. 实施
 
 红线/留痕/批注使用 [docx-redline](../../hetong-word/references/docx-redline.md) 的 inspect → plan（dry-run）→ apply → verify，
-不把普通 replace/set 生成的清洁文本当作红线。确需说明的批注就地写清问题及处理，修订本身已清楚表达的内容不重复批注；双交付显示同一R问题编号，C-ID等技术映射另存。复杂目标或自动分组不合适时按 [工具边界与替代路径](../../hetong-word/references/word-operation-paths.md) 分流，不强行调用不支持的引擎。
+不把普通 replace/set 生成的清洁文本当作红线。确需说明的批注就地写清问题及处理，修订本身已清楚表达的内容不重复批注；编号及映射仅留内部记录。复杂目标或自动分组不合适时按 [工具边界与替代路径](../../hetong-word/references/word-operation-paths.md) 分流，不强行调用不支持的引擎。
 
 已确认的普通清洁稿使用 `docx_tool.py`（见 [docx-workflow](../../hetong-word/references/docx-workflow.md)）：
 
@@ -48,7 +46,7 @@
   并核对后续引用；
 - 删除条款：`delete`，删除后核对引用；
 - 表格：`add-row` 增行，改单元格用 `set` 对单元格内段落操作；
-- 多处改动优先 `batch` + `--dry-run` 预演，确认无误再 `--in-place`。
+- 多处改动优先 `batch` + `--dry-run` 预演，确认无误再另存副本。
 
 PPTX 使用 [Office 精修与无头预览](../../hetong-word/references/office-workflow.md)：
 

@@ -71,6 +71,22 @@ def history_signature(node):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False).encode()).hexdigest()
 
 
+def review_text(node):
+    """Include table/content-control text in comments and field codes hidden by Word."""
+    if node.tag in {Q('instrText'), Q('delInstrText')}:
+        return node.text or ''
+    if node.tag in TEXT_NODES or node.tag in {Q('tab'), Q('br'), Q('cr')}:
+        return plain(node, False)
+    text = ''.join(review_text(child) for child in node)
+    return text + ('\n' if node.tag == Q('p') else '')
+
+
+def review_link(node):
+    return any(child.tag == Q('hyperlink') and any(k.endswith('}id') for k in child.attrib)
+               or child.tag == Q('fldSimple') and 'HYPERLINK' in child.get(Q('instr'), '').upper()
+               for child in node.iter())
+
+
 def read_package(path):
     with ZipFile(path) as z:
         infos = z.infolist()
@@ -113,12 +129,12 @@ def read_package(path):
     comments = {}
     duplicate_comments = []
     for part in comments_parts:
-        for c in roots[part].findall(Q('comment')):
+        for c in roots[part].iter(Q('comment')):
             cid = c.get(Q('id'))
             if cid in comments:
                 duplicate_comments.append(cid)
             comments[cid] = {'id': cid, 'part': part, 'author': c.get(Q('author')),
-                             'text': '\n'.join(plain(p, False) for p in c.findall(Q('p'))),
+                             'text': review_text(c).rstrip('\n'), 'has_link': review_link(c),
                              'signature': history_signature(c)}
     return data, roots, comments, duplicate_comments
 
@@ -166,7 +182,8 @@ def inventory(roots):
                 revisions.append({'part': _part, 'id': node.get(Q('id')),
                                   'kind': node.tag.rsplit('}', 1)[-1], 'author': node.get(Q('author')),
                                   'paragraph': para, 'property_or_mark': is_property,
-                                  'text': plain(node, False), 'signature': history_signature(node)})
+                                  'text': review_text(node).rstrip('\n'), 'has_link': review_link(node),
+                                  'signature': history_signature(node)})
             token = ''
             if node.tag in {Q('t'), Q('delText')}:
                 token = node.text or ''
@@ -348,7 +365,7 @@ def _redline_stats(roots, old_roots=None, revisions=None, old_revisions=None,
     return result
 
 
-def audit(final, before=None, author=None, comments_only=False):
+def audit(final, before=None, author=None, comments_only=False, *, external=False):
     data, roots, comments, duplicates = read_package(final)
     ranges, refs, events, revisions, paragraphs, errors = inventory(roots)
     warnings = []
@@ -379,6 +396,27 @@ def audit(final, before=None, author=None, comments_only=False):
         errors.append('--comments-only 需要 --before，不能没有基线就证明正文未改')
     if duplicates:
         errors.append(f'重复批注 ID：{duplicates}')
+    if external:
+        if 'word/comments.xml' in roots and roots['word/comments.xml'].tag != Q('comments'):
+            errors.append('常规批注部件的格式无法识别，须另行核对')
+        for name, root in roots.items():
+            if name.endswith('.rels'):
+                for rel in root:
+                    if rel.get('Type', '').endswith('/comments'):
+                        target = posixpath.normpath(posixpath.join(
+                            posixpath.dirname(posixpath.dirname(name)), rel.get('Target', ''))).lstrip('/')
+                        if (rel.get('TargetMode') == 'External' or target not in roots
+                                or roots[target].tag != Q('comments')):
+                            errors.append(f'{name} 的批注部件无法完整回读，须另行核对')
+        ct = roots.get('[Content_Types].xml')
+        for entry in ct if ct is not None else ():
+            if entry.get('ContentType', '').endswith('.comments+xml'):
+                target = entry.get('PartName', '').lstrip('/')
+                if target not in roots or roots[target].tag != Q('comments'):
+                    errors.append('已登记的批注部件无法完整回读，须另行核对')
+        if any(n.startswith('word/_rels/comments') and any(
+                r.get('TargetMode') == 'External' for r in root) for n, root in roots.items()):
+            errors.append('批注部件存在外部链接，须核对后再外发')
     if comments:
         comment_part = next(c['part'] for c in comments.values())
         ct = roots.get('[Content_Types].xml')
@@ -454,21 +492,17 @@ def audit(final, before=None, author=None, comments_only=False):
     if comments_only and new_revisions:
         errors.append('仅批注模式新增了修订')
     privacy = []
-    for comment in comments.values():
-        codes = privacy_findings(comment['text'])
+    kinds = {'ins', 'moveTo', 'del', 'moveFrom'} if external else {'ins', 'moveTo'}
+    for item in [*comments.values(), *(r for r in revisions if r['kind'] in kinds)]:
+        codes = privacy_findings(item['text'])
+        if item['has_link']:
+            codes.append('review_hyperlink')
         if codes:
-            scope = 'new' if before and comment['new'] else 'historical' if before else 'unknown'
-            privacy.append({'kind': 'comment', 'id': comment['id'], 'scope': scope, 'codes': codes})
-    for revision in revisions:
-        if revision['kind'] not in {'ins', 'moveTo'}:
-            continue
-        codes = privacy_findings(revision['text'])
-        if codes:
-            scope = 'new' if before and revision['new'] else 'historical' if before else 'unknown'
-            privacy.append({'kind': revision['kind'], 'id': revision['id'], 'scope': scope, 'codes': codes})
+            scope = 'new' if item['new'] else 'historical' if before else 'unknown'
+            privacy.append({'kind': item.get('kind', 'comment'), 'id': item['id'], 'scope': scope, 'codes': codes})
     for finding in privacy:
         message = f"{finding['kind']} {finding['id']} 含内部材料引用线索（Word审阅隐私铁律）"
-        if finding['scope'] == 'new':
+        if external or finding['scope'] == 'new':
             errors.append(message)
         else:
             warnings.append(message + '；历史/无基线内容须人工核对，不自动删除')
@@ -485,7 +519,7 @@ def audit(final, before=None, author=None, comments_only=False):
                     'long_text_revision_candidates': sum(len(r['text']) > 180 for r in text_revisions),
                     'redline_stats': redline_stats},
         'errors': errors, 'warnings': warnings, 'package_diff': package_diff,
-        'review_privacy': {'findings': privacy, 'has_baseline': bool(before),
+        'review_privacy': {'findings': privacy, 'has_baseline': bool(before), 'external': external,
                            'new_content_blocked': any(x['scope'] == 'new' for x in privacy)},
         'comments': list(comments.values()), 'revisions': revisions,
         'limits': ['仅基础结构和文本检查；不验证法律结论、语义粒度、Word界面或排版',
@@ -502,12 +536,15 @@ def main():
     parser.add_argument('--before')
     parser.add_argument('--author', help='Expected author for new review content only')
     parser.add_argument('--comments-only', action='store_true')
+    parser.add_argument('--external', action='store_true', help='外发前检查所有批注、回复和插删移动，历史及无基线隐私线索同样报错')
     parser.add_argument('--out', type=Path, help='Local JSON audit (contains document text)')
     args = parser.parse_args()
-    if args.out and args.out.resolve() in {Path(p).resolve() for p in (args.docx, args.before) if p}:
+    inputs = [Path(p) for p in (args.docx, args.before) if p]
+    if args.out and any(args.out.resolve() == p.resolve() or
+                        (args.out.exists() and p.exists() and args.out.samefile(p)) for p in inputs):
         parser.error('--out 不能覆盖输入文件')
     try:
-        result = audit(args.docx, args.before, args.author, args.comments_only)
+        result = audit(args.docx, args.before, args.author, args.comments_only, external=args.external)
     except (OSError, ValueError, ET.ParseError, KeyError, BadZipFile) as exc:
         print(json.dumps({'errors': [str(exc)]}, ensure_ascii=False))
         return 1

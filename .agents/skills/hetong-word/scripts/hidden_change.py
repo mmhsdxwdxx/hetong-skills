@@ -2,8 +2,8 @@
 """两份近似 DOCX 的暗改检测：区分留痕修改与直接改正文。
 
 检测口径：
-- 后一版“拒绝全部修订”的文本 vs 前一版基线文本 → 未被后一版修订记录的改动；
-- 后一版“接受全部修订” vs 其“拒绝全部修订” → 可由后一版修订记录解释的改动；
+- 后一版比较视图 vs 前一版基线文本 → 未留痕候选（共同历史段落按基线视图保留）；
+- 后一版“接受全部修订” vs 其比较视图 → 可由后一版修订记录解释的改动；
 - 前一版修订/批注在后一版消失 → 审阅历史清除或重写；
 - 图片/嵌入对象/隐藏文字/设置变化 → 文字修订不能解释的非文本变化。
 
@@ -23,7 +23,7 @@ import shutil
 import sys
 import tempfile
 import zipfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, cast
 
@@ -242,6 +242,22 @@ def substantive(text: str) -> bool:
     return bool(re.search(r"[0-9０-９一二三四五六七八九十百千万亿%％元日天月年台套个]", text or ""))
 
 
+def shared_review_paragraphs(before: Any, after: Any) -> frozenset[str]:
+    """Only align identical paragraphs at the same location, never match on author alone."""
+    identity = ("story", "flow", "location", "markup_text", "original_text", "accepted_text",
+                "paragraph_mark", "row_states", "cell_states", "hidden_text")
+    retained = set()
+    for current in after.paragraphs:
+        previous = before.para_by_id.get(current["id"])
+        if previous is None or any(previous[k] != current[k] for k in identity):
+            continue
+        mark = current["paragraph_mark"]
+        if (current["original_text"] != current["accepted_text"] or mark["inserted"]
+                or mark["deleted"] or current["original_excluded"] != current["accepted_excluded"]):
+            retained.add(current["id"])
+    return frozenset(retained)
+
+
 def compare_documents(
     before_path: Path,
     after_path: Path,
@@ -260,7 +276,10 @@ def compare_documents(
     after_reader, after_info = load_document(after_path, include_hidden)
     before_blocks = before_reader.views[baseline_view]
     after_accepted = after_reader.views["accepted"]
-    after_original = after_reader.views["original"]
+    retained = (shared_review_paragraphs(before_reader, after_reader)
+                if baseline_view == "accepted" else frozenset())
+    comparison = (after_reader.text_view("original", retained=retained)
+                  if retained else after_reader.views["original"])
     before_visible = "\n".join(normalize(block["text"]) for block in before_blocks)
     after_visible = "\n".join(normalize(block["text"]) for block in after_accepted)
     similarity = difflib.SequenceMatcher(
@@ -268,8 +287,8 @@ def compare_documents(
     ).ratio()
 
     total_changes = diff_text_groups(before_blocks, after_accepted, "total")
-    untracked_changes = diff_text_groups(before_blocks, after_original, "untracked")
-    tracked_changes = diff_text_groups(after_original, after_accepted, "tracked")
+    untracked_changes = diff_text_groups(before_blocks, comparison, "untracked")
+    tracked_changes = diff_text_groups(comparison, after_accepted, "tracked")
 
     findings: list[dict[str, Any]] = []
     for change in untracked_changes:
@@ -281,8 +300,8 @@ def compare_documents(
             change["location"],
             change["before"],
             change["after"],
-            "后一版拒绝全部修订后的文本与前一版基线不一致，说明该变化未由后一版修订记录解释。",
-            "逐字核对业务含义；要求对方说明修改人、时间和依据，或在下一版中用真实修订补记。",
+            "后一版比较视图与前一版基线有差异。请排查直接改文、旧修订取舍或重排。",
+            "先复核两版原文、接受视图和历史标记，再核对实发版本与修改依据。",
             "高",
         )
     if not untracked_changes:
@@ -293,14 +312,14 @@ def compare_documents(
             None,
             None,
             None,
-            "未检测到拒绝修订文本与前一版基线的文字差异。",
+            "未检测到后一版比较视图与前一版基线的文字差异。",
             "仍需核对修订历史、批注、对象和版式；本结果不等于无风险。",
             "中",
         )
 
     before_revisions = [revision_signature(item) for item in before_reader.revisions]
     after_revisions = [revision_signature(item) for item in after_reader.revisions]
-    removed_revisions = [item for item in before_revisions if item not in after_revisions]
+    removed_revisions = list((Counter(before_revisions) - Counter(after_revisions)).elements())
     if removed_revisions:
         add_finding(
             findings,
@@ -315,7 +334,7 @@ def compare_documents(
         )
     before_comments = [comment_signature(item) for item in before_reader.comments.values()]
     after_comments = [comment_signature(item) for item in after_reader.comments.values()]
-    removed_comments = [item for item in before_comments if item not in after_comments]
+    removed_comments = list((Counter(before_comments) - Counter(after_comments)).elements())
     if removed_comments:
         add_finding(
             findings,
@@ -391,21 +410,13 @@ def compare_documents(
         severity = "高"
     else:
         severity = "中"
-    for change in total_changes:
-        if any(
-            change["group"] == untracked["group"]
-            and change["location"] == untracked["location"]
-            for untracked in untracked_changes
-        ):
-            continue
-        # 总差异中未被未留痕差异覆盖的部分，通常可由修订记录解释；
-        # 仍保留在 JSON 中供对照，不单独作为暗改 finding。
     result = {
         "schema": SCHEMA,
         "ok": True,
         "before": before_info,
         "after": after_info,
         "baseline_view": baseline_view,
+        "retained_history_paragraphs": sorted(retained),
         "similarity": round(similarity, 6),
         "similarity_threshold": similarity_threshold,
         "counts": {
@@ -441,7 +452,7 @@ def render_markdown(result: dict[str, Any]) -> str:
     lines = [
         "# 合同版本暗改检测报告",
         "",
-        "> 本报告只读生成。“未留痕改动”指后一版拒绝全部修订后的文本与前一版基线不一致，",
+        "> 本报告只读生成。未留痕候选来自后一版比较视图与前一版基线的差异，",
         "> 不等于已经证明存在恶意；必须结合修改权限、邮件/审批记录和业务背景确认。",
         "> 正常的接受全部修订、清理历史批注也可能造成历史减少，不能单凭数量认定为暗改。",
         "",
@@ -453,19 +464,19 @@ def render_markdown(result: dict[str, Any]) -> str:
         f"- 后一版：`{Path(after['path']).name}`",
         f"  - SHA-256：`{after['sha256']}`",
         f"  - 修订/批注：{after['counts']['revisions']} / {after['counts']['comments']}",
-        f"- 基线视图：前一版 `{result['baseline_view']}`；后一版以“拒绝全部修订”作为未留痕基线。",
+        f"- 基线视图：前一版 `{result['baseline_view']}`；后一版保留 {len(result['retained_history_paragraphs'])} 个相同历史段落的接受状态，其余按原文视图比较。",
         f"- 可见文本相似度：`{result['similarity']:.3f}`（阈值 {result['similarity_threshold']}）。",
         "",
         "## 二、结论摘要",
         "",
         f"- 总文字变化：**{counts['total_text_changes']}** 处。",
-        f"- 其中未留痕文字改动：**{counts['untracked_text_changes']}** 处。",
+        f"- 未留痕文字候选：**{counts['untracked_text_changes']}** 处。",
         f"- 可由后一版修订记录解释的变化：**{counts['tracked_text_changes']}** 处。",
         f"- 前一版修订记录减少：**{counts['history_removed']}** 条；批注减少：**{counts['comments_removed']}** 条。",
         f"- 隐藏文字变化：**{counts['hidden_text_changes']}**；媒体/对象变化：**{counts['media_changes']}**。",
         f"- 总体提示等级：**{result['severity']}**。",
         "",
-        "## 三、未留痕文字改动（重点核对）",
+        "## 三、未留痕文字候选（重点核对）",
         "",
         "| 编号 | 等级 | 位置 | 前一版 | 后一版 | 证据 |",
         "|---|---|---|---|---|---|",
@@ -509,7 +520,7 @@ def render_markdown(result: dict[str, Any]) -> str:
         "",
         "## 五、可由后一版修订记录解释的变化",
         "",
-        "以下变化来自后一版“拒绝全部修订”与“接受全部修订”的差异，属于后一版修订记录可解释的范围；",
+        "以下差异取自后一版比较视图和接受视图，可能包含未能对齐的历史修订。",
         "仍应逐条核对条文语义、金额和联动，不可因有修订痕迹就认定内容正确。",
         "",
         "| 位置 | 修订前 | 修订后 |",
@@ -527,8 +538,8 @@ def render_markdown(result: dict[str, Any]) -> str:
         "",
         "## 六、检测方法与局限",
         "",
-        "- 以前一版选定视图（默认接受视图）为基线，以后一版拒绝全部修订后的文本作为“未留痕基线”。",
-        "- 以后一版拒绝全部修订与接受全部修订的差异识别留痕改动。",
+        "- 前版选接受视图时，位置、原文、接受文字和标记一致的旧修订段落沿用接受状态，其余取后版原文。",
+        "- 前版选原文视图时，对照两版原文。段落移动、同段新旧修订混合或历史取舍不明须逐项回查。",
         "- 比较修订/批注签名、隐藏文字、媒体/嵌入对象和跟踪修改开关。",
         "- 文本比较按正文/表格/文本框分组进行；表格行号变化、复杂域、自动编号、页面布局和图片内文字",
         "  仍可能导致误报或漏报，须在 Word/WPS 中复核。",
